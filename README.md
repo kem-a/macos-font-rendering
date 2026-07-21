@@ -29,15 +29,21 @@ Make Linux/GNOME text render as close to macOS as reasonably possible.
 | GNOME | `monospace-font-name` | `SF Mono 11` | macOS code font |
 | Session | `FREETYPE_PROPERTIES` | stem-darkening params | Apple-like weight, session-wide |
 | fontconfig | grayscale + slight | for Qt/Chromium/Electron | apps that ignore gsettings |
-| lucidglyph | gamma darkening + embolden | per-user install | the smoothing FreeType lacks |
+| lucidglyph | gamma stem darkening | per-user install | the smoothing FreeType lacks |
+| lucidglyph | embolden fallback | **removed** | doubled up on the darkening; too bold at small sizes (e.g. web text in Epiphany) |
 
 ## Quick start
 
 ```bash
 ./setup.sh install   # snapshot current state, then apply
+./setup.sh save      # snapshot current state only, apply nothing
 ./setup.sh remove    # restore the snapshot 1:1
 ./setup.sh status    # show the saved snapshot
 ```
+
+`save` captures the same 1:1 snapshot `install` takes, without changing anything —
+handy to record your current state before tweaking by hand. It keeps an existing
+snapshot rather than overwriting it, exactly like `install`.
 
 Then **log out and back in** (or reboot). The FreeType environment variable only
 loads into GUI apps at session start.
@@ -50,6 +56,8 @@ loads into GUI apps at session start.
 - the six GNOME keys (via `dconf`; a key that was unset is recorded as unset);
 - your previous `environment.d/freetype.conf` and `fontconfig/fonts.conf`
   (contents *and* whether they existed at all);
+- lucidglyph's `20-lucidglyph-embolden.conf`, if it was already there (we delete it
+  on install, so it is restored on revert when lucidglyph predated us);
 - whether lucidglyph was already installed.
 
 Re-running `install` keeps the **original** snapshot (it is not overwritten).
@@ -110,8 +118,8 @@ The user's main `fonts.conf` is included last by fontconfig, so it wins over any
 
 ### 5. lucidglyph (the macOS "smoothing")
 
-Adds gamma-corrected stem darkening plus an embolden fallback for very small
-glyphs — the part a plain env var cannot do. Installed per-user (no sudo):
+Adds gamma-corrected stem darkening — the part a plain env var cannot do.
+Installed per-user (no sudo):
 
 ```bash
 curl -fsSL https://github.com/maximilionus/lucidglyph/archive/refs/tags/v0.15.0.tar.gz | tar xz
@@ -123,13 +131,29 @@ It writes rules into `~/.config/fontconfig/conf.d/` and appends the same
 `FREETYPE_PROPERTIES` to `~/.zprofile`. We also keep it in `environment.d` (step 3)
 because `~/.zprofile` alone does not reliably reach Wayland GUI apps.
 
+### 6. Remove lucidglyph's embolden fallback
+
+lucidglyph also drops `20-lucidglyph-embolden.conf`, which force-embolds **every**
+glyph under 14px as a stem-darkening stand-in for small sizes. Layered on top of
+the gamma darkening (step 3) it doubles up — text goes too bold, most visibly in
+WebKitGTK apps like **Epiphany**, where web body text sits below that threshold.
+macOS uses gamma darkening only, no emboldening, so we delete it:
+
+```bash
+rm -f ~/.config/fontconfig/conf.d/20-lucidglyph-embolden.conf
+fc-cache -f
+```
+
+A per-user reinstall of lucidglyph regenerates the file, so re-delete it after any
+lucidglyph upgrade (or re-run `./setup.sh install`).
+
 ## Verify
 
 ```bash
 gsettings get org.gnome.desktop.interface font-antialiasing   # 'grayscale'
 gsettings get org.gnome.desktop.interface font-hinting        # 'slight'
 fc-match -v "SF Pro Text" | grep -E 'antialias|hinting|hintstyle|rgba|embolden'
-# expect: antialias True, hinting True, hintstyle 1 (slight), rgba 5 (none), embolden True
+# expect: antialias True, hinting True, hintstyle 1 (slight), rgba 5 (none), embolden False
 printenv FREETYPE_PROPERTIES   # after re-login
 ```
 

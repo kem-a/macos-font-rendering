@@ -7,6 +7,7 @@
 #
 # Usage:
 #   ./setup.sh [install]   Snapshot current state, then apply the tweaks.
+#   ./setup.sh save        Snapshot current state only — apply nothing.
 #   ./setup.sh remove      Restore the exact state captured at install time.
 #   ./setup.sh status      Show whether a snapshot exists and what it holds.
 #
@@ -26,6 +27,7 @@ MONO_FONT="SF Mono 11"
 
 ENV_FILE="$HOME/.config/environment.d/freetype.conf"
 FONTS_FILE="$HOME/.config/fontconfig/fonts.conf"
+EMBOLDEN_FILE="$HOME/.config/fontconfig/conf.d/20-lucidglyph-embolden.conf"
 STATE="${XDG_STATE_HOME:-$HOME/.local/state}/macos-font-rendering"
 
 # GNOME keys we touch: name -> dconf path
@@ -77,19 +79,21 @@ save_state() {
   fi
 
   # Config files (record whether each existed, and back up the contents)
-  local env_existed=no fonts_existed=no lucid_was=no
-  if [ -f "$ENV_FILE" ];   then cp "$ENV_FILE"   "$STATE/files/freetype.conf"; env_existed=yes;  fi
-  if [ -f "$FONTS_FILE" ]; then cp "$FONTS_FILE" "$STATE/files/fonts.conf";    fonts_existed=yes; fi
+  local env_existed=no fonts_existed=no embolden_existed=no lucid_was=no
+  if [ -f "$ENV_FILE" ];      then cp "$ENV_FILE"      "$STATE/files/freetype.conf";               env_existed=yes;      fi
+  if [ -f "$FONTS_FILE" ];    then cp "$FONTS_FILE"    "$STATE/files/fonts.conf";                   fonts_existed=yes;    fi
+  if [ -f "$EMBOLDEN_FILE" ]; then cp "$EMBOLDEN_FILE" "$STATE/files/20-lucidglyph-embolden.conf"; embolden_existed=yes; fi
   lucid_installed && lucid_was=yes
 
   cat > "$STATE/meta" <<EOF
 ENV_EXISTED=$env_existed
 FONTS_EXISTED=$fonts_existed
+EMBOLDEN_EXISTED=$embolden_existed
 LUCIDGLYPH_WAS_INSTALLED=$lucid_was
 VERSION=$LUCIDGLYPH_VERSION
 SAVED_AT="$(date -Is)"
 EOF
-  ok "snapshot saved (env_existed=$env_existed, fonts_existed=$fonts_existed, lucidglyph_was_installed=$lucid_was)"
+  ok "snapshot saved (env_existed=$env_existed, fonts_existed=$fonts_existed, embolden_existed=$embolden_existed, lucidglyph_was_installed=$lucid_was)"
 }
 
 # ===========================================================================
@@ -211,6 +215,17 @@ FONTCONF
   [ "$rc" -eq 0 ] || die "lucidglyph installer exited with $rc"
   ok "lucidglyph installed"
 
+  # 6. Drop lucidglyph's crude embolden fallback.
+  # It force-embolds every glyph under 14px, stacking on top of the gamma
+  # stem-darkening — too heavy at small sizes (notably web text in WebKitGTK
+  # / Epiphany). macOS uses gamma darkening only, no emboldening.
+  if [ -f "$EMBOLDEN_FILE" ]; then
+    info "Removing lucidglyph embolden fallback ($(basename "$EMBOLDEN_FILE"))"
+    rm -f "$EMBOLDEN_FILE"
+    command -v fc-cache >/dev/null 2>&1 && fc-cache -f >/dev/null 2>&1 || true
+    ok "embolden fallback removed"
+  fi
+
   echo
   ok "Install complete."
   warn "Log out and back in (or reboot) so FREETYPE_PROPERTIES loads into running apps."
@@ -253,6 +268,12 @@ do_remove() {
   # 4. lucidglyph — only remove it if WE installed it
   if [ "${LUCIDGLYPH_WAS_INSTALLED:-no}" = yes ]; then
     info "lucidglyph was present before install — leaving it untouched"
+    # We deleted its embolden fallback on install; put it back if it was there.
+    if [ "${EMBOLDEN_EXISTED:-no}" = yes ] && [ -f "$STATE/files/20-lucidglyph-embolden.conf" ]; then
+      cp "$STATE/files/20-lucidglyph-embolden.conf" "$EMBOLDEN_FILE"
+      command -v fc-cache >/dev/null 2>&1 && fc-cache -f >/dev/null 2>&1 || true
+      ok "restored embolden fallback"
+    fi
   elif lucid_installed; then
     info "Removing lucidglyph (per-user)"
     local lg; lg="$(fetch_lucidglyph)"
@@ -283,7 +304,8 @@ do_status() {
 }
 
 usage() {
-  sed -n '2,20p' "$0" | sed 's/^# \{0,1\}//'
+  # Print the leading comment block (skip the shebang, stop at the first code line).
+  awk 'NR>1 { if ($0 !~ /^#/) exit; sub(/^# ?/, ""); print }' "$0"
 }
 
 # --- Dispatch ---------------------------------------------------------------
@@ -291,6 +313,7 @@ for bin in curl tar; do command -v "$bin" >/dev/null 2>&1 || die "'$bin' is requ
 
 case "${1:-install}" in
   install)                 do_install ;;
+  save|snapshot)           save_state ;;
   remove|revert|uninstall) do_remove ;;
   status)                  do_status ;;
   -h|--help|help)          usage ;;
