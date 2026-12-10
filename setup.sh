@@ -113,6 +113,15 @@ lg_block() { awk -v s="$LG_START" -v e="$LG_END" '$0 ~ s {f=1} f {print} f && $0
 lg_strip() { awk -v s="$LG_START" -v e="$LG_END" '$0 ~ s {f=1; next} f {if ($0 ~ e) f=0; next} {print}' "$1"; }
 has_lg_block() { [ -f "$1" ] && grep -qE "$LG_START" "$1"; }
 
+# The systemd user manager reads environment.d only when it starts or reloads,
+# and it can outlive a logout. Drop the font variables it holds and reload, so
+# the next login gets exactly what the files now say.
+refresh_session_env() {
+  if ! have systemctl || ! systemctl --user show-environment >/dev/null 2>&1; then return 0; fi
+  systemctl --user unset-environment FREETYPE_PROPERTIES QT_NO_SYNTHESIZED_BOLD || true
+  systemctl --user daemon-reload || true
+}
+
 detect_state() {
   local lg=0 env=0
   if [ -f "$HOME/$LG_SHARE_REL/version" ]; then lg=1; fi
@@ -290,6 +299,7 @@ apply_state() {
     rmdir "$HOME/$LG_SHARE_REL" "$HOME/$CONFD_REL" "$HOME/.config/fontconfig" \
       "$HOME/.config/environment.d" 2>/dev/null || true
     if have fc-cache; then fc-cache -f >/dev/null 2>&1 || true; fi
+    refresh_session_env
   fi
 }
 
@@ -446,6 +456,7 @@ FONTCONF
   # An older install may have left the embolden rule behind.
   rm -f "$HOME/$CONFD_REL/20-lucidglyph-embolden.conf"
   if have fc-cache; then fc-cache -f >/dev/null 2>&1 || true; fi
+  refresh_session_env
 
   echo
   ok "Install complete. Undo with: ./setup.sh remove"
@@ -547,6 +558,11 @@ do_status() {
     val="$(systemctl --user show-environment 2>/dev/null | sed -n 's/^FREETYPE_PROPERTIES=//p')" || val=""
     if [[ "$val" == *no-stem-darkening=0* ]]; then ok "  on for desktop apps"
     else printf '     off for desktop apps\n'; fi
+    if [[ "$val" == *no-stem-darkening=0* ]] && [ ! -f "$HOME/$ENV_REL" ]; then
+      warn "  left over in the running session: run 'systemctl --user daemon-reload', then log out and in"
+    elif [ -z "$val" ] && [ -f "$HOME/$ENV_REL" ]; then
+      warn "  not loaded yet: run 'systemctl --user daemon-reload', then log out and in"
+    fi
   fi
 
   if have fc-match; then

@@ -51,7 +51,9 @@ terminal).
 Running the script without a command only prints this help.
 
 Then **log out and back in** (or reboot). The FreeType environment variable only
-loads into GUI apps at session start.
+loads into GUI apps at session start. The systemd user manager, which hands that
+variable to GNOME, can keep running across a logout, so the script also runs
+`systemctl --user daemon-reload` after each change.
 
 ### Snapshots and revert
 
@@ -195,6 +197,20 @@ rm -f ~/.config/environment.d/freetype.conf
 rm -f ~/.config/fontconfig/fonts.conf
 ```
 </details>
+
+## Tests
+
+```bash
+tests/run.sh                 # all tests
+tests/run.sh snapshots       # one test
+```
+
+Each test runs in a throwaway sandbox: a fake `HOME`, its own runtime directory
+and a private D-Bus session with its own dconf, so your real settings are never
+touched. A test refuses to start if it can see your real settings. Needs
+`dbus-run-session`, `dconf`, `gsettings`, `python3`, `git` and network access (the
+install tests download lucidglyph). The systemd user session is not available in
+the sandbox, so the `daemon-reload` step is not covered.
 
 ## Notes
 
