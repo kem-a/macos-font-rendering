@@ -5,136 +5,374 @@
 # Target reference machine:
 #   GNOME 50 Wayland, 4K laptop panel 3072x1920, ~236 dpi, 1.6 fractional scale.
 #
-# Usage:
-#   ./setup.sh [install]   Snapshot current state, then apply the tweaks.
-#   ./setup.sh save        Snapshot current state only — apply nothing.
-#   ./setup.sh remove      Restore the exact state captured at install time.
-#   ./setup.sh status      Show whether a snapshot exists and what it holds.
+# Usage: ./setup.sh COMMAND [-y]
+#   install          Save a snapshot, then apply the tweaks.
+#   remove           Undo install: restore the newest snapshot taken before an
+#                    install, or stock defaults if there is none.
+#   reset            Return to stock defaults, ignoring snapshots.
+#   save [LABEL]     Save a snapshot of the current state.
+#   list             List snapshots.
+#   restore [ID|N]   Restore a snapshot (asks which one if not given).
+#   delete ID|N      Delete a snapshot.
+#   status           Show what is applied right now.
 #
-# 'install' takes a 1:1 snapshot the FIRST time it runs (re-running keeps the
-# original snapshot). 'remove' reverts everything back to that snapshot.
-# Log out / back in after either command.
+#   -y, --yes        Do not ask for confirmation.
 #
-set -euo pipefail
+# install, remove, reset and restore save a snapshot first, so every change
+# can be undone with 'restore'. Log out and back in after a change.
+#
+set -Eeuo pipefail
 
 # --- Config -----------------------------------------------------------------
 LUCIDGLYPH_VERSION="0.15.0"
+LUCIDGLYPH_SHA256="d2eb88fb0bfd3a1e10c9622ea8683ea63661b525907f27032aa914341719885e"
+LUCIDGLYPH_URL="https://github.com/maximilionus/lucidglyph/archive/refs/tags/v${LUCIDGLYPH_VERSION}.tar.gz"
+EMBOLDEN_MODULE="fontconfig/20-lucidglyph-embolden.conf"
 FREETYPE_PROPERTIES_VALUE='autofitter:no-stem-darkening=0 autofitter:darkening-parameters=500,500,1000,500,2500,500,4000,0 cff:no-stem-darkening=0 type1:no-stem-darkening=0 t1cid:no-stem-darkening=0'
-UI_FONT="SF Pro Text 11"
-DOC_FONT="SF Pro Text 11"
-TITLE_FONT="SF Pro Display Semibold 11"
-MONO_FONT="SF Mono 11"
+SF_FONTS=("SF Pro Text" "SF Pro Display" "SF Mono")
 
-ENV_FILE="$HOME/.config/environment.d/freetype.conf"
-FONTS_FILE="$HOME/.config/fontconfig/fonts.conf"
-EMBOLDEN_FILE="$HOME/.config/fontconfig/conf.d/20-lucidglyph-embolden.conf"
+# Paths relative to $HOME that snapshots cover.
+ENV_REL=".config/environment.d/freetype.conf"
+FONTS_REL=".config/fontconfig/fonts.conf"
+CONFD_REL=".config/fontconfig/conf.d"
+LG_SHARE_REL=".local/share/lucidglyph"
+PROFILES=(.zprofile .bash_profile .profile)   # where lucidglyph --user writes
+LG_START='^### START OF LUCIDGLYPH .* CONTENT ###$'
+LG_END='^### END OF LUCIDGLYPH .* CONTENT ###$'
+
 STATE="${XDG_STATE_HOME:-$HOME/.local/state}/macos-font-rendering"
+SNAPS="$STATE/snapshots"
+ID_RE='^[0-9]{8}-[0-9]{6}(-[0-9]+)?$'
 
-# GNOME keys we touch: name -> dconf path
-declare -A DCONF_KEYS=(
+# GNOME keys covered by snapshots, in display order.
+KEYS=(font-antialiasing font-hinting font-rgba-order font-name document-font-name monospace-font-name titlebar-font)
+declare -A DCONF_PATH=(
   [font-antialiasing]=/org/gnome/desktop/interface/font-antialiasing
   [font-hinting]=/org/gnome/desktop/interface/font-hinting
+  [font-rgba-order]=/org/gnome/desktop/interface/font-rgba-order
   [font-name]=/org/gnome/desktop/interface/font-name
   [document-font-name]=/org/gnome/desktop/interface/document-font-name
   [monospace-font-name]=/org/gnome/desktop/interface/monospace-font-name
   [titlebar-font]=/org/gnome/desktop/wm/preferences/titlebar-font
 )
+# Values install writes. font-rgba-order is tracked but not set.
+declare -A DCONF_TARGET=(
+  [font-antialiasing]="'grayscale'"
+  [font-hinting]="'slight'"
+  [font-name]="'SF Pro Text 11'"
+  [document-font-name]="'SF Pro Text 11'"
+  [monospace-font-name]="'SF Mono 11'"
+  [titlebar-font]="'SF Pro Display Semibold 11'"
+)
 
-# --- Pretty output ----------------------------------------------------------
+# --- Helpers ----------------------------------------------------------------
 info() { printf '\033[1;34m::\033[0m %s\n' "$*"; }
 ok()   { printf '\033[1;32m ✓\033[0m %s\n' "$*"; }
 warn() { printf '\033[1;33m ! \033[0m%s\n' "$*"; }
 die()  { printf '\033[1;31m ✗\033[0m %s\n' "$*" >&2; exit 1; }
+have() { command -v "$1" >/dev/null 2>&1; }
 
-lucid_installed() { compgen -G "$HOME/.config/fontconfig/conf.d/*lucidglyph*" >/dev/null 2>&1; }
+trap 'printf "\033[1;31m ✗\033[0m failed at line %s: %s\n" "$LINENO" "$BASH_COMMAND" >&2' ERR
+WORK=""
+cleanup() { if [ -n "$WORK" ]; then rm -rf "$WORK"; fi; }
+trap cleanup EXIT
 
-# Download + extract the pinned lucidglyph into a temp dir; echo the dir.
-fetch_lucidglyph() {
-  local dir; dir="$(mktemp -d)"
-  curl -fsSL "https://github.com/maximilionus/lucidglyph/archive/refs/tags/v${LUCIDGLYPH_VERSION}.tar.gz" \
-    -o "$dir/lg.tar.gz"
-  mkdir -p "$dir/lg"
-  tar -xzf "$dir/lg.tar.gz" -C "$dir/lg" --strip-components=1
-  echo "$dir/lg"
+ASSUME_YES=0
+confirm() {
+  if [ "$ASSUME_YES" = 1 ]; then return 0; fi
+  [ -t 0 ] || die "Not running interactively. Pass -y to confirm."
+  local reply
+  read -r -p "$1 [y/N] " reply || reply=""
+  case "$reply" in
+    [yY]|[yY][eE][sS]) ;;
+    *) die "Cancelled. Nothing was changed." ;;
+  esac
 }
 
-# ===========================================================================
-# SNAPSHOT
-# ===========================================================================
-save_state() {
-  if [ -f "$STATE/meta" ]; then
-    info "Snapshot already exists at $STATE — keeping the original (not overwriting)"
+# Copy a file into place atomically, creating parent directories.
+put_file() {
+  mkdir -p "$(dirname "$2")"
+  cp -p "$1" "$2.tmp.$$"
+  mv -f "$2.tmp.$$" "$2"
+}
+
+schema_of() { local p; p="$(dirname "${DCONF_PATH[$1]}")"; p="${p#/}"; printf '%s' "${p//\//.}"; }
+
+# Tracked files that exist now, relative to $HOME.
+tracked_files() {
+  local f
+  for f in "$HOME/$ENV_REL" "$HOME/$FONTS_REL" "$HOME/$CONFD_REL"/*lucidglyph*; do
+    if [ -f "$f" ]; then printf '%s\n' "${f#"$HOME"/}"; fi
+  done
+  if [ -d "$HOME/$LG_SHARE_REL" ]; then
+    find "$HOME/$LG_SHARE_REL" -type f -printf '%P\n' | sed "s|^|$LG_SHARE_REL/|"
+  fi
+}
+
+lg_block() { awk -v s="$LG_START" -v e="$LG_END" '$0 ~ s {f=1} f {print} f && $0 ~ e {f=0}' "$1"; }
+lg_strip() { awk -v s="$LG_START" -v e="$LG_END" '$0 ~ s {f=1; next} f {if ($0 ~ e) f=0; next} {print}' "$1"; }
+has_lg_block() { [ -f "$1" ] && grep -qE "$LG_START" "$1"; }
+
+detect_state() {
+  local lg=0 env=0
+  if [ -f "$HOME/$LG_SHARE_REL/version" ]; then lg=1; fi
+  if [ -f "$HOME/$ENV_REL" ]; then env=1; fi
+  case "$lg$env" in
+    11) echo installed ;;
+    00) echo not-installed ;;
+    *)  echo partial ;;
+  esac
+}
+
+# --- Snapshots --------------------------------------------------------------
+# A snapshot is a directory:
+#   meta           created, reason, state, gnome, label
+#   dconf/<key>    the key's value; no file means the key was at its default
+#   home/<path>    copies of the tracked files that existed
+#   profile/<f>    lucidglyph's block from ~/<f>, if it had one
+# An empty directory describes stock defaults.
+
+meta_get() {
+  if [ -f "$1/meta" ]; then sed -n "/^$2=/{s/^$2=//;p;q}" "$1/meta"; fi
+}
+
+snapshot_ids() {
+  if [ -d "$SNAPS" ]; then
+    find "$SNAPS" -mindepth 1 -maxdepth 1 -type d -printf '%f\n' | { grep -E "$ID_RE" || true; } | LC_ALL=C sort
+  fi
+}
+
+# Newest snapshot with reason $1 (and state $2, if given).
+find_snapshot() {
+  local id hit=""
+  while IFS= read -r id; do
+    if [ "$(meta_get "$SNAPS/$id" reason)" = "$1" ] &&
+       { [ -z "${2:-}" ] || [ "$(meta_get "$SNAPS/$id" state)" = "$2" ]; }; then
+      hit="$id"
+    fi
+  done < <(snapshot_ids)
+  printf '%s' "$hit"
+}
+
+# What remove restores: the newest snapshot install took before anything was
+# installed; a partly installed one only if there is no such snapshot.
+pre_install_snapshot() {
+  local id
+  id="$(find_snapshot before-install not-installed)"
+  if [ -z "$id" ]; then id="$(find_snapshot before-install partial)"; fi
+  printf '%s' "$id"
+}
+
+capture_state() {
+  local dir="$1" key val rel p
+  mkdir -p "$dir/dconf" "$dir/home" "$dir/profile"
+  if have dconf; then
+    for key in "${KEYS[@]}"; do
+      val="$(dconf read "${DCONF_PATH[$key]}")"
+      if [ -n "$val" ]; then printf '%s\n' "$val" > "$dir/dconf/$key"; fi
+    done
+  fi
+  while IFS= read -r rel; do
+    mkdir -p "$dir/home/$(dirname "$rel")"
+    cp -p "$HOME/$rel" "$dir/home/$rel"
+  done < <(tracked_files)
+  for p in "${PROFILES[@]}"; do
+    if has_lg_block "$HOME/$p"; then lg_block "$HOME/$p" > "$dir/profile/$p"; fi
+  done
+}
+
+# Save a snapshot; sets SNAP_ID. Automatic snapshots identical to the last
+# one with the same reason are not saved twice.
+save_snapshot() {
+  local reason="$1" label="${2:-}" tmp last id base n=1 gnome=no
+  mkdir -p "$SNAPS"
+  tmp="$(mktemp -d "$SNAPS/.tmp.XXXXXX")"
+  capture_state "$tmp"
+  last="$(find_snapshot "$reason")"
+  if [ "$reason" != manual ] && [ -n "$last" ] && diff -rq -x meta "$tmp" "$SNAPS/$last" >/dev/null 2>&1; then
+    rm -rf "$tmp"
+    SNAP_ID="$last"
+    ok "current state is already saved as snapshot $last"
     return 0
   fi
-  info "Saving current settings to $STATE"
-  mkdir -p "$STATE/dconf" "$STATE/files"
-
-  # GNOME keys (empty file == key was unset / at default)
-  if command -v dconf >/dev/null 2>&1; then
-    for name in "${!DCONF_KEYS[@]}"; do
-      dconf read "${DCONF_KEYS[$name]}" > "$STATE/dconf/$name" || true
-    done
-  else
-    warn "dconf not found — GNOME settings will not be snapshotted"
-  fi
-
-  # Config files (record whether each existed, and back up the contents)
-  local env_existed=no fonts_existed=no embolden_existed=no lucid_was=no
-  if [ -f "$ENV_FILE" ];      then cp "$ENV_FILE"      "$STATE/files/freetype.conf";               env_existed=yes;      fi
-  if [ -f "$FONTS_FILE" ];    then cp "$FONTS_FILE"    "$STATE/files/fonts.conf";                   fonts_existed=yes;    fi
-  if [ -f "$EMBOLDEN_FILE" ]; then cp "$EMBOLDEN_FILE" "$STATE/files/20-lucidglyph-embolden.conf"; embolden_existed=yes; fi
-  lucid_installed && lucid_was=yes
-
-  cat > "$STATE/meta" <<EOF
-ENV_EXISTED=$env_existed
-FONTS_EXISTED=$fonts_existed
-EMBOLDEN_EXISTED=$embolden_existed
-LUCIDGLYPH_WAS_INSTALLED=$lucid_was
-VERSION=$LUCIDGLYPH_VERSION
-SAVED_AT="$(date -Is)"
-EOF
-  ok "snapshot saved (env_existed=$env_existed, fonts_existed=$fonts_existed, embolden_existed=$embolden_existed, lucidglyph_was_installed=$lucid_was)"
+  if have dconf; then gnome=yes; fi
+  {
+    printf 'created=%s\n' "$(date -Is)"
+    printf 'reason=%s\n' "$reason"
+    printf 'state=%s\n' "$(detect_state)"
+    printf 'gnome=%s\n' "$gnome"
+    printf 'label=%s\n' "$(printf '%s' "$label" | tr '\n' ' ')"
+  } > "$tmp/meta"
+  id="$(date +%Y%m%d-%H%M%S)"; base="$id"
+  while [ -e "$SNAPS/$id" ]; do n=$((n + 1)); id="$base-$n"; done
+  mv "$tmp" "$SNAPS/$id"
+  SNAP_ID="$id"
+  ok "snapshot $id saved ($reason, $(meta_get "$SNAPS/$id" state))"
 }
 
-# ===========================================================================
-# INSTALL
-# ===========================================================================
-do_install() {
-  save_state
-
-  # 1. Fonts present?
-  info "Checking for the Apple SF fonts"
-  local missing=0
-  for f in "SF Pro Text" "SF Pro Display" "SF Mono"; do
-    if fc-list | grep -qi "$f"; then ok "found: $f"
-    else warn "missing: $f  (install Apple 'SF' fonts, e.g. into /usr/share/fonts/apple_fonts/)"; missing=1; fi
-  done
-  [ "$missing" -eq 1 ] && warn "Rendering still applies; fonts fall back until the SF fonts exist."
-
-  # 2. GNOME interface fonts + rendering
-  if command -v gsettings >/dev/null 2>&1; then
-    info "Applying GNOME gsettings"
-    gsettings set org.gnome.desktop.interface font-antialiasing 'grayscale'
-    gsettings set org.gnome.desktop.interface font-hinting      'slight'
-    gsettings set org.gnome.desktop.interface font-name          "$UI_FONT"
-    gsettings set org.gnome.desktop.interface document-font-name "$DOC_FONT"
-    gsettings set org.gnome.desktop.interface monospace-font-name "$MONO_FONT"
-    gsettings set org.gnome.desktop.wm.preferences titlebar-font  "$TITLE_FONT"
-    ok "gsettings applied"
+# Snapshot ID or list number -> RESOLVED.
+resolve_id() {
+  local arg="$1" ids
+  mapfile -t ids < <(snapshot_ids)
+  if [[ "$arg" =~ ^[0-9]+$ ]] && [ "$arg" -ge 1 ] && [ "$arg" -le "${#ids[@]}" ]; then
+    RESOLVED="${ids[$((arg - 1))]}"
+  elif [[ "$arg" =~ $ID_RE ]] && [ -d "$SNAPS/$arg" ]; then
+    RESOLVED="$arg"
   else
-    warn "gsettings not found — skipping GNOME settings"
+    die "No snapshot '$arg'. See ./setup.sh list"
+  fi
+}
+
+# --- Restore engine ---------------------------------------------------------
+# apply_state DIR makes the system match the snapshot in DIR. With DRY=1 it
+# only prints what would change. CHANGES counts the changes either way.
+DRY=0
+CHANGES=0
+act() {
+  local msg="$1"; shift
+  CHANGES=$((CHANGES + 1))
+  if [ "$DRY" = 1 ]; then printf '    %s\n' "$msg"; else "$@"; fi
+}
+
+apply_state() {
+  local src="$1" key cur want rel p f new
+  CHANGES=0
+
+  # GNOME keys
+  if have dconf && [ "$(meta_get "$src" gnome)" != no ]; then
+    for key in "${KEYS[@]}"; do
+      cur="$(dconf read "${DCONF_PATH[$key]}")"
+      want=""
+      if [ -f "$src/dconf/$key" ]; then want="$(cat "$src/dconf/$key")"; fi
+      if [ "$cur" = "$want" ]; then continue; fi
+      if [ -n "$want" ]; then
+        act "GNOME $key: ${cur:-default} -> $want" dconf write "${DCONF_PATH[$key]}" "$want"
+      else
+        act "GNOME $key: $cur -> default" dconf reset "${DCONF_PATH[$key]}"
+      fi
+    done
   fi
 
-  # 3. FreeType stem-darkening for the whole Wayland session
-  info "Writing $ENV_FILE"
-  mkdir -p "$(dirname "$ENV_FILE")"
-  printf 'FREETYPE_PROPERTIES="%s"\n' "$FREETYPE_PROPERTIES_VALUE" > "$ENV_FILE"
-  ok "environment.d written"
+  # Files: delete what the snapshot lacks, put back what differs.
+  while IFS= read -r rel; do
+    if [ ! -f "$src/home/$rel" ]; then act "delete ~/$rel" rm -f "$HOME/$rel"; fi
+  done < <(tracked_files)
+  if [ -d "$src/home" ]; then
+    while IFS= read -r rel; do
+      if cmp -s "$src/home/$rel" "$HOME/$rel"; then continue; fi
+      act "restore ~/$rel" put_file "$src/home/$rel" "$HOME/$rel"
+    done < <(find "$src/home" -type f -printf '%P\n')
+  fi
 
-  # 4. Fontconfig: grayscale + slight (Qt / Chromium / Electron)
-  info "Writing $FONTS_FILE"
-  mkdir -p "$(dirname "$FONTS_FILE")"
-  cat > "$FONTS_FILE" <<'FONTCONF'
+  # lucidglyph's block in shell profiles; the rest of each file is kept.
+  for p in "${PROFILES[@]}"; do
+    f="$HOME/$p"
+    if ! has_lg_block "$f" && [ ! -f "$src/profile/$p" ]; then continue; fi
+    if has_lg_block "$f" && [ -f "$src/profile/$p" ] && cmp -s <(lg_block "$f") "$src/profile/$p"; then continue; fi
+    new="$WORK/profile.$p"
+    : > "$new"
+    if [ -f "$f" ]; then lg_strip "$f" > "$new"; fi
+    if [ -f "$src/profile/$p" ]; then
+      if [ -s "$new" ] && [ -n "$(tail -c1 "$new")" ]; then echo >> "$new"; fi
+      cat "$src/profile/$p" >> "$new"
+    fi
+    if [ -f "$f" ] && cmp -s "$new" "$f"; then continue; fi
+    if [ ! -s "$new" ]; then
+      act "delete ~/$p (it held only the lucidglyph block)" rm -f "$f"
+    elif [ -f "$f" ]; then
+      act "update the lucidglyph block in ~/$p" cp "$new" "$f"
+    else
+      act "create ~/$p with the lucidglyph block" cp "$new" "$f"
+    fi
+  done
+
+  if [ "$DRY" != 1 ]; then
+    rmdir "$HOME/$LG_SHARE_REL" "$HOME/$CONFD_REL" "$HOME/.config/fontconfig" \
+      "$HOME/.config/environment.d" 2>/dev/null || true
+    if have fc-cache; then fc-cache -f >/dev/null 2>&1 || true; fi
+  fi
+}
+
+# Show the plan, confirm, snapshot, apply, then check the result.
+restore_to() {
+  local src="$1" desc="$2" reason="$3"
+  DRY=1
+  info "Changes needed to reach $desc:"
+  apply_state "$src"
+  if [ "$CHANGES" -eq 0 ]; then ok "Already at $desc. Nothing to do."; return 0; fi
+  confirm "Apply these $CHANGES changes?"
+  save_snapshot "$reason"
+  DRY=0
+  apply_state "$src"
+  DRY=1
+  apply_state "$src" >/dev/null
+  if [ "$CHANGES" -ne 0 ]; then
+    warn "These items did not reach $desc:"
+    apply_state "$src"
+    die "Restore incomplete. Undo with: ./setup.sh restore $SNAP_ID"
+  fi
+  ok "Now at $desc."
+  warn "Log out and back in so running apps pick up the change."
+}
+
+# --- Commands ---------------------------------------------------------------
+# Download and verify lucidglyph into $WORK/lucidglyph.
+fetch_lucidglyph() {
+  local tarball="$WORK/lucidglyph.tar.gz"
+  info "Downloading lucidglyph ${LUCIDGLYPH_VERSION}"
+  if ! curl -fsSL --proto '=https' -o "$tarball" "$LUCIDGLYPH_URL"; then
+    die "Could not download lucidglyph. Nothing was changed."
+  fi
+  if ! printf '%s  %s\n' "$LUCIDGLYPH_SHA256" "$tarball" | sha256sum -c --quiet - >/dev/null 2>&1; then
+    die "lucidglyph download does not match its checksum. Nothing was changed."
+  fi
+  mkdir -p "$WORK/lucidglyph"
+  tar -xzf "$tarball" -C "$WORK/lucidglyph" --strip-components=1
+}
+
+install_lucidglyph() {
+  info "Installing lucidglyph (per-user, without its embolden rule)"
+  # Answers yes to its reinstall prompt.
+  if ! "$WORK/lucidglyph/lucidglyph.sh" --user --blacklist "$EMBOLDEN_MODULE" install <<< $'y\ny\ny\ny'; then
+    die "lucidglyph installer failed. Undo with: ./setup.sh restore $SNAP_ID"
+  fi
+}
+
+do_install() {
+  local bin key f families missing=0
+  for bin in curl tar sha256sum; do have "$bin" || die "'$bin' is required"; done
+  case "$(basename "${SHELL:-}")" in
+    bash|zsh|ksh) ;;
+    *) die "lucidglyph's per-user mode needs bash, zsh or ksh as your shell (SHELL=${SHELL:-unset})" ;;
+  esac
+
+  fetch_lucidglyph
+  save_snapshot before-install
+
+  info "Checking for the Apple SF fonts"
+  families="$(fc-list : family)"
+  for f in "${SF_FONTS[@]}"; do
+    if grep -qiF "$f" <<< "$families"; then ok "found: $f"
+    else warn "missing: $f (install Apple's SF fonts, e.g. into /usr/share/fonts/apple_fonts/)"; missing=1; fi
+  done
+  if [ "$missing" = 1 ]; then warn "Rendering still applies; text uses fallback fonts until SF is installed."; fi
+
+  if have dconf; then
+    info "Applying GNOME font settings"
+    for key in "${KEYS[@]}"; do
+      if [ -n "${DCONF_TARGET[$key]:-}" ]; then dconf write "${DCONF_PATH[$key]}" "${DCONF_TARGET[$key]}"; fi
+    done
+    ok "GNOME settings applied"
+  else
+    warn "dconf not found. Skipping GNOME settings."
+  fi
+
+  info "Writing ~/$ENV_REL"
+  printf 'FREETYPE_PROPERTIES="%s"\n' "$FREETYPE_PROPERTIES_VALUE" > "$WORK/freetype.conf"
+  put_file "$WORK/freetype.conf" "$HOME/$ENV_REL"
+
+  info "Writing ~/$FONTS_REL"
+  cat > "$WORK/fonts.conf" <<'FONTCONF'
 <?xml version='1.0'?>
 <!DOCTYPE fontconfig SYSTEM 'urn:fontconfig:fonts.dtd'>
 <fontconfig>
@@ -202,105 +440,144 @@ do_install() {
  </match>
 </fontconfig>
 FONTCONF
-  ok "fonts.conf written"
+  put_file "$WORK/fonts.conf" "$HOME/$FONTS_REL"
 
-  # 5. lucidglyph
-  info "Installing lucidglyph ${LUCIDGLYPH_VERSION} (per-user, no sudo)"
-  local lg; lg="$(fetch_lucidglyph)"
-  set +o pipefail
-  yes | "$lg/lucidglyph.sh" --user install
-  local rc=$?
-  set -o pipefail
-  rm -rf "$(dirname "$lg")"
-  [ "$rc" -eq 0 ] || die "lucidglyph installer exited with $rc"
-  ok "lucidglyph installed"
-
-  # 6. Drop lucidglyph's crude embolden fallback.
-  # It force-embolds every glyph under 14px, stacking on top of the gamma
-  # stem-darkening — too heavy at small sizes (notably web text in WebKitGTK
-  # / Epiphany). macOS uses gamma darkening only, no emboldening.
-  if [ -f "$EMBOLDEN_FILE" ]; then
-    info "Removing lucidglyph embolden fallback ($(basename "$EMBOLDEN_FILE"))"
-    rm -f "$EMBOLDEN_FILE"
-    command -v fc-cache >/dev/null 2>&1 && fc-cache -f >/dev/null 2>&1 || true
-    ok "embolden fallback removed"
-  fi
+  install_lucidglyph
+  # An older install may have left the embolden rule behind.
+  rm -f "$HOME/$CONFD_REL/20-lucidglyph-embolden.conf"
+  if have fc-cache; then fc-cache -f >/dev/null 2>&1 || true; fi
 
   echo
-  ok "Install complete."
-  warn "Log out and back in (or reboot) so FREETYPE_PROPERTIES loads into running apps."
+  ok "Install complete. Undo with: ./setup.sh remove"
+  warn "Log out and back in so FREETYPE_PROPERTIES reaches running apps."
 }
 
-# ===========================================================================
-# REMOVE / REVERT
-# ===========================================================================
 do_remove() {
-  [ -f "$STATE/meta" ] || die "No snapshot found at $STATE — nothing to revert to."
-  # shellcheck source=/dev/null
-  source "$STATE/meta"
-  info "Reverting to snapshot from ${SAVED_AT:-unknown}"
-
-  # 1. GNOME keys
-  if command -v dconf >/dev/null 2>&1; then
-    info "Restoring GNOME settings"
-    for name in "${!DCONF_KEYS[@]}"; do
-      local path="${DCONF_KEYS[$name]}" f="$STATE/dconf/$name"
-      if [ -s "$f" ]; then dconf write "$path" "$(cat "$f")"
-      else dconf reset "$path"; fi
-    done
-    ok "GNOME settings restored"
-  fi
-
-  # 2. environment.d
-  if [ "${ENV_EXISTED:-no}" = yes ]; then
-    cp "$STATE/files/freetype.conf" "$ENV_FILE"; ok "restored $ENV_FILE"
+  local id
+  id="$(pre_install_snapshot)"
+  if [ -n "$id" ]; then
+    restore_to "$SNAPS/$id" "snapshot $id (taken before install)" before-remove
   else
-    rm -f "$ENV_FILE"; ok "removed $ENV_FILE (did not exist before)"
+    info "No snapshot from before an install exists, so remove returns to stock defaults."
+    mkdir -p "$WORK/defaults"
+    restore_to "$WORK/defaults" "stock defaults" before-remove
   fi
-
-  # 3. fontconfig
-  if [ "${FONTS_EXISTED:-no}" = yes ]; then
-    cp "$STATE/files/fonts.conf" "$FONTS_FILE"; ok "restored $FONTS_FILE"
-  else
-    rm -f "$FONTS_FILE"; ok "removed $FONTS_FILE (did not exist before)"
-  fi
-
-  # 4. lucidglyph — only remove it if WE installed it
-  if [ "${LUCIDGLYPH_WAS_INSTALLED:-no}" = yes ]; then
-    info "lucidglyph was present before install — leaving it untouched"
-    # We deleted its embolden fallback on install; put it back if it was there.
-    if [ "${EMBOLDEN_EXISTED:-no}" = yes ] && [ -f "$STATE/files/20-lucidglyph-embolden.conf" ]; then
-      cp "$STATE/files/20-lucidglyph-embolden.conf" "$EMBOLDEN_FILE"
-      command -v fc-cache >/dev/null 2>&1 && fc-cache -f >/dev/null 2>&1 || true
-      ok "restored embolden fallback"
-    fi
-  elif lucid_installed; then
-    info "Removing lucidglyph (per-user)"
-    local lg; lg="$(fetch_lucidglyph)"
-    set +o pipefail
-    yes | "$lg/lucidglyph.sh" --user remove
-    local rc=$?
-    set -o pipefail
-    rm -rf "$(dirname "$lg")"
-    [ "$rc" -eq 0 ] && ok "lucidglyph removed" || warn "lucidglyph remove exited $rc — run './lucidglyph.sh --user remove' manually"
-  fi
-
-  rm -rf "$STATE"
-  echo
-  ok "Revert complete — back to the captured state."
-  warn "Log out and back in (or reboot) to apply."
 }
 
-# ===========================================================================
-# STATUS
-# ===========================================================================
-do_status() {
-  if [ -f "$STATE/meta" ]; then
-    info "Snapshot present: $STATE"
-    cat "$STATE/meta"
-  else
-    info "No snapshot — install has not run (or was already reverted)."
+do_reset() {
+  mkdir -p "$WORK/defaults"
+  restore_to "$WORK/defaults" "stock defaults" before-reset
+}
+
+do_list() {
+  local id i=0 ids
+  mapfile -t ids < <(snapshot_ids)
+  if [ "${#ids[@]}" -eq 0 ]; then info "No snapshots in $SNAPS"; return 0; fi
+  printf '  %-3s %-18s %-14s %-15s %s\n' '#' ID STATE REASON LABEL
+  for id in "${ids[@]}"; do
+    i=$((i + 1))
+    printf '  %-3s %-18s %-14s %-15s %s\n' "$i" "$id" "$(meta_get "$SNAPS/$id" state)" \
+      "$(meta_get "$SNAPS/$id" reason)" "$(meta_get "$SNAPS/$id" label)"
+  done
+}
+
+do_restore() {
+  local arg="${1:-}"
+  if [ -z "$arg" ]; then
+    do_list
+    if [ -z "$(snapshot_ids)" ]; then die "Nothing to restore."; fi
+    [ -t 0 ] || die "Give a snapshot ID or number."
+    read -r -p "Restore which snapshot (number or ID)? " arg || die "Cancelled. Nothing was changed."
   fi
+  resolve_id "$arg"
+  restore_to "$SNAPS/$RESOLVED" "snapshot $RESOLVED" before-restore
+}
+
+do_delete() {
+  local id
+  [ -n "${1:-}" ] || die "Usage: ./setup.sh delete ID|N"
+  resolve_id "$1"; id="$RESOLVED"
+  confirm "Delete snapshot $id ($(meta_get "$SNAPS/$id" reason), $(meta_get "$SNAPS/$id" state))?"
+  rm -rf "${SNAPS:?}/$id"
+  ok "deleted snapshot $id"
+}
+
+do_status() {
+  local key cur eff tgt line st id f val fc_hint gs_hint n
+  st="$(detect_state)"
+  case "$st" in
+    installed)     ok "Installed" ;;
+    not-installed) info "Not installed" ;;
+    partial)       warn "Partly installed (lucidglyph and ~/$ENV_REL should both exist)" ;;
+  esac
+
+  if have gsettings; then
+    info "GNOME font settings"
+    for key in "${KEYS[@]}"; do
+      cur="$(dconf read "${DCONF_PATH[$key]}" 2>/dev/null || true)"
+      eff="$(gsettings get "$(schema_of "$key")" "$key" 2>/dev/null || echo '?')"
+      line="$(printf '%-20s %s' "$key" "$eff")"
+      if [ -z "$cur" ]; then line="$line (default)"; fi
+      tgt="${DCONF_TARGET[$key]:-}"
+      if [ -z "$tgt" ]; then printf '     %s\n' "$line"
+      elif [ "$eff" = "$tgt" ]; then ok "  $line"
+      else warn "  $line, install sets $tgt"; fi
+    done
+  fi
+
+  info "Files"
+  f="$HOME/$ENV_REL"
+  if [ ! -f "$f" ]; then printf '     ~/%s: missing\n' "$ENV_REL"
+  elif grep -qF "$FREETYPE_PROPERTIES_VALUE" "$f"; then ok "  ~/$ENV_REL"
+  else warn "  ~/$ENV_REL has other content"; fi
+  if [ -f "$HOME/$FONTS_REL" ]; then ok "  ~/$FONTS_REL"; else printf '     ~/%s: missing\n' "$FONTS_REL"; fi
+
+  info "lucidglyph"
+  if [ -f "$HOME/$LG_SHARE_REL/version" ]; then ok "  version $(cat "$HOME/$LG_SHARE_REL/version") (per-user)"
+  else printf '     not installed per-user\n'; fi
+  if [ -f "$HOME/$CONFD_REL/20-lucidglyph-embolden.conf" ]; then warn "  embolden rule present (install leaves it out)"; fi
+  for f in "${PROFILES[@]}"; do
+    if has_lg_block "$HOME/$f"; then ok "  block in ~/$f"; fi
+  done
+
+  info "Stem darkening (FREETYPE_PROPERTIES)"
+  if [[ "${FREETYPE_PROPERTIES:-}" == *no-stem-darkening=0* ]]; then ok "  on in this shell"
+  else printf '     off in this shell\n'; fi
+  if have systemctl; then
+    val="$(systemctl --user show-environment 2>/dev/null | sed -n 's/^FREETYPE_PROPERTIES=//p')" || val=""
+    if [[ "$val" == *no-stem-darkening=0* ]]; then ok "  on for desktop apps"
+    else printf '     off for desktop apps\n'; fi
+  fi
+
+  if have fc-match; then
+    info "fontconfig result for SF Pro Text"
+    val="$(fc-match -f 'hinting=%{hinting} hintstyle=%{hintstyle} antialias=%{antialias} rgba=%{rgba} embolden=%{embolden}' 'SF Pro Text' 2>/dev/null)" || val="?"
+    printf '     %s\n' "$val"
+    val="$(fc-list : family 2>/dev/null)" || val=""
+    for f in "${SF_FONTS[@]}"; do
+      if ! grep -qiF "$f" <<< "$val"; then warn "  font missing: $f"; fi
+    done
+  fi
+
+  # Stem darkening only runs when hinting is on, so GNOME (GTK apps) and
+  # fontconfig (Firefox, Qt, Chromium) should agree.
+  if have gsettings && have fc-match; then
+    gs_hint="$(gsettings get org.gnome.desktop.interface font-hinting 2>/dev/null | tr -d "'")" || gs_hint=""
+    fc_hint="$(fc-match -f '%{hintstyle}' 'SF Pro Text' 2>/dev/null)" || fc_hint=""
+    case "$fc_hint" in
+      0) fc_hint=none ;; 1) fc_hint=slight ;; 2) fc_hint=medium ;; 3) fc_hint=full ;; *) fc_hint="" ;;
+    esac
+    if [ -n "$fc_hint" ] && [ -n "$gs_hint" ] && [ "$gs_hint" != "$fc_hint" ]; then
+      warn "GNOME hinting is '$gs_hint' but fontconfig uses '$fc_hint': GTK apps and Firefox will render differently."
+    fi
+  fi
+
+  info "Snapshots"
+  n="$(snapshot_ids | grep -c . || true)"
+  printf '     %s saved (./setup.sh list)\n' "$n"
+  id="$(pre_install_snapshot)"
+  if [ -n "$id" ]; then printf '     remove would restore snapshot %s\n' "$id"
+  else printf '     remove would return to stock defaults (no pre-install snapshot)\n'; fi
 }
 
 usage() {
@@ -309,13 +586,31 @@ usage() {
 }
 
 # --- Dispatch ---------------------------------------------------------------
-for bin in curl tar; do command -v "$bin" >/dev/null 2>&1 || die "'$bin' is required"; done
+if [ "$(id -u)" -eq 0 ]; then die "Run this as your normal user, not root."; fi
 
-case "${1:-install}" in
+args=()
+for a in "$@"; do
+  case "$a" in
+    -y|--yes) ASSUME_YES=1 ;;
+    -h|--help) usage; exit 0 ;;
+    -*) usage; die "unknown option: $a" ;;
+    *) args+=("$a") ;;
+  esac
+done
+set -- "${args[@]}"
+
+WORK="$(mktemp -d)"
+cmd="${1:-}"
+if [ $# -gt 0 ]; then shift; fi
+case "$cmd" in
   install)                 do_install ;;
-  save|snapshot)           save_state ;;
-  remove|revert|uninstall) do_remove ;;
+  remove|uninstall|revert) do_remove ;;
+  reset)                   do_reset ;;
+  save|snapshot)           save_snapshot manual "$*" ;;
+  list)                    do_list ;;
+  restore)                 do_restore "${1:-}" ;;
+  delete)                  do_delete "${1:-}" ;;
   status)                  do_status ;;
-  -h|--help|help)          usage ;;
-  *) usage; die "unknown command: $1" ;;
+  help|"")                 usage ;;
+  *) usage; die "unknown command: $cmd" ;;
 esac

@@ -35,38 +35,54 @@ Make Linux/GNOME text render as close to macOS as reasonably possible.
 ## Quick start
 
 ```bash
-./setup.sh install   # snapshot current state, then apply
-./setup.sh save      # snapshot current state only, apply nothing
-./setup.sh remove    # restore the snapshot 1:1
-./setup.sh status    # show the saved snapshot
+./setup.sh install          # snapshot, then apply
+./setup.sh status           # what is applied right now
+./setup.sh remove           # undo install (see below)
+./setup.sh reset            # back to stock defaults, ignoring snapshots
+./setup.sh save [LABEL]     # snapshot the current state, apply nothing
+./setup.sh list             # list snapshots
+./setup.sh restore [ID|N]   # restore a snapshot; asks which one if not given
+./setup.sh delete ID|N      # delete a snapshot
 ```
 
-`save` captures the same 1:1 snapshot `install` takes, without changing anything —
-handy to record your current state before tweaking by hand. It keeps an existing
-snapshot rather than overwriting it, exactly like `install`.
+`remove`, `reset` and `restore` show the planned changes and ask before acting;
+`delete` asks too. Add `-y` to skip the question (needed when not run from a
+terminal).
+Running the script without a command only prints this help.
 
 Then **log out and back in** (or reboot). The FreeType environment variable only
 loads into GUI apps at session start.
 
-### Backup & 1:1 revert
+### Snapshots and revert
 
-`install` takes a snapshot **before** touching anything, into
-`~/.local/state/macos-font-rendering/`:
+Snapshots live in `~/.local/state/macos-font-rendering/snapshots/`, one folder
+each. A snapshot holds:
 
-- the six GNOME keys (via `dconf`; a key that was unset is recorded as unset);
-- your previous `environment.d/freetype.conf` and `fontconfig/fonts.conf`
-  (contents *and* whether they existed at all);
-- lucidglyph's `20-lucidglyph-embolden.conf`, if it was already there (we delete it
-  on install, so it is restored on revert when lucidglyph predated us);
-- whether lucidglyph was already installed.
+- seven GNOME keys: the six that `install` sets, plus `font-rgba-order`. A key at
+  its default is recorded as unset;
+- `~/.config/environment.d/freetype.conf` and `~/.config/fontconfig/fonts.conf`,
+  if they exist;
+- lucidglyph's per-user install: its `conf.d` rules, its files in
+  `~/.local/share/lucidglyph/` and its block in `~/.zprofile`, `~/.bash_profile`
+  or `~/.profile`. Only that block is managed; the rest of the profile file is
+  left as it is.
 
-Re-running `install` keeps the **original** snapshot (it is not overwritten).
-`remove` puts every one of those back exactly:
+`install`, `remove`, `reset` and `restore` save a snapshot automatically before
+changing anything, so each step can be undone with `restore`. An automatic
+snapshot identical to the previous one is not saved twice. Each snapshot records
+whether the setup was installed at that moment.
 
-- GNOME keys → written back, or reset to default if they were unset before;
-- config files → restored, or deleted if they did not exist before;
-- lucidglyph → uninstalled **only if we installed it** (left alone if it predated us);
-- finally the snapshot directory is deleted.
+Restoring makes those items match the snapshot exactly: keys are written or reset,
+files are put back or deleted, and lucidglyph's block is put back or removed. No
+download is needed.
+
+`remove` restores the newest snapshot that `install` took while the setup was not
+yet installed (or, failing that, while it was only partly installed). If there is
+none, for example because the setup was installed by an
+older version of this script, `remove` returns to stock defaults instead: GNOME
+keys reset, both config files and lucidglyph's files deleted, and lucidglyph's
+profile block removed (the profile file too, if nothing else is in it).
+`./setup.sh status` tells you which of the two `remove` would do.
 
 ## Step-by-step (what `setup.sh` does)
 
@@ -107,7 +123,7 @@ FREETYPE_PROPERTIES="autofitter:no-stem-darkening=0 autofitter:darkening-paramet
 ### 4. Fontconfig (Qt / Chromium / Electron)
 
 These apps ignore gsettings, so the same choices go in
-`~/.config/fontconfig/fonts.conf` (backed up first as `fonts.conf.bak`):
+`~/.config/fontconfig/fonts.conf` (the old file is kept in the snapshot):
 
 - `antialias` = true
 - `hinting` = true, `hintstyle` = `hintslight`
@@ -119,12 +135,13 @@ The user's main `fonts.conf` is included last by fontconfig, so it wins over any
 ### 5. lucidglyph (the macOS "smoothing")
 
 Adds gamma-corrected stem darkening — the part a plain env var cannot do.
-Installed per-user (no sudo):
+Installed per-user (no sudo). The script checks the download against a pinned
+SHA-256 before it changes anything:
 
 ```bash
 curl -fsSL https://github.com/maximilionus/lucidglyph/archive/refs/tags/v0.15.0.tar.gz | tar xz
 cd lucidglyph-0.15.0
-./lucidglyph.sh --user install
+./lucidglyph.sh --user --blacklist 'fontconfig/20-lucidglyph-embolden.conf' install
 ```
 
 It writes rules into `~/.config/fontconfig/conf.d/` and appends the same
@@ -137,19 +154,14 @@ lucidglyph also drops `20-lucidglyph-embolden.conf`, which force-embolds **every
 glyph under 14px as a stem-darkening stand-in for small sizes. Layered on top of
 the gamma darkening (step 3) it doubles up — text goes too bold, most visibly in
 WebKitGTK apps like **Epiphany**, where web body text sits below that threshold.
-macOS uses gamma darkening only, no emboldening, so we delete it:
-
-```bash
-rm -f ~/.config/fontconfig/conf.d/20-lucidglyph-embolden.conf
-fc-cache -f
-```
-
-A per-user reinstall of lucidglyph regenerates the file, so re-delete it after any
-lucidglyph upgrade (or re-run `./setup.sh install`).
+macOS uses gamma darkening only, no emboldening, so `install` leaves it out with
+lucidglyph's `--blacklist` option (step 5). lucidglyph keeps the blacklist across
+its own updates. If an older install left the file behind, `install` deletes it.
 
 ## Verify
 
 ```bash
+./setup.sh status   # checks everything below and flags mismatches
 gsettings get org.gnome.desktop.interface font-antialiasing   # 'grayscale'
 gsettings get org.gnome.desktop.interface font-hinting        # 'slight'
 fc-match -v "SF Pro Text" | grep -E 'antialias|hinting|hintstyle|rgba|embolden'
@@ -163,15 +175,17 @@ printenv FREETYPE_PROPERTIES   # after re-login
 ./setup.sh remove
 ```
 
-This restores the snapshot from install time (see **Backup & 1:1 revert** above),
-then log out and back in.
+This restores the snapshot taken before install, or stock defaults if there is
+none (see **Snapshots and revert** above). `./setup.sh reset` always goes to stock
+defaults. Log out and back in afterwards.
 
 <details>
-<summary>Manual revert (if you never ran <code>install</code>)</summary>
+<summary>Manual revert to stock defaults</summary>
 
 ```bash
 gsettings reset org.gnome.desktop.interface font-antialiasing
 gsettings reset org.gnome.desktop.interface font-hinting
+gsettings reset org.gnome.desktop.interface font-rgba-order
 gsettings reset org.gnome.desktop.interface font-name
 gsettings reset org.gnome.desktop.interface document-font-name
 gsettings reset org.gnome.desktop.interface monospace-font-name
@@ -185,7 +199,14 @@ rm -f ~/.config/fontconfig/fonts.conf
 ## Notes
 
 - **`slight` vs `none` hinting.** Pure macOS uses none; lucidglyph's darkening is
-  tuned for `slight`, so we follow it. At 236 dpi the difference is invisible. To
-  force none, set `font-hinting 'none'` and change `hintslight` → `hintnone` in
-  `fonts.conf`.
+  tuned for `slight`, so we follow it. FreeType only darkens stems when its
+  autohinter runs, so `none` switches the darkening off completely. To force none
+  anyway, set `font-hinting 'none'` and change `hintslight` → `hintnone` in
+  `fonts.conf`. Change both: with GNOME on `none` and fontconfig on `hintslight`,
+  Epiphany renders light while Firefox, which follows fontconfig, renders darkened.
+- **Subset web fonts darken unevenly.** Google Fonts and Fontsource split a font
+  into per-script files (`latin`, `latin-ext`, ...) chosen by `unicode-range`. The
+  autohinter darkens the `latin` file but not `latin-ext`, most likely because it
+  lacks the basic letters the autohinter measures. Accented letters (ā, ē, ő) then
+  look lighter than the text around them. The site's CSS is not at fault.
 - Apple SF fonts are not redistributed here — install them yourself.
