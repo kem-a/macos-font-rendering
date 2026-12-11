@@ -29,6 +29,7 @@ clean-install-remove)
   check "font-hinting set" eq "$(key font-hinting)" "'slight'"
   check "fonts untouched without --font" eq "$(key font-name)|$(key document-font-name)|$(dconf read /org/gnome/desktop/wm/preferences/titlebar-font)" "||"
   check "web fonts darkened by default" eq "$(grep -c '<match target="pattern">' "$HOME/.config/fontconfig/fonts.conf")" 0
+  check "fontconfig accepts fonts.conf" eq "$(fc-match sans-serif 2>&1 >/dev/null | grep -c 'Fontconfig error')" 0
   check "rgba-order untouched" eq "$(key font-rgba-order)" ""
   check "freetype.conf written" grep -q 'no-stem-darkening=0' "$HOME/.config/environment.d/freetype.conf"
   check "fonts.conf written" grep -q hintslight "$HOME/.config/fontconfig/fonts.conf"
@@ -173,6 +174,7 @@ font-option)
 web-font-off)
   run install -y --web-font=off; check "install --web-font=off exits 0" [ $? -eq 0 ]
   check "4 rendering rules for installed fonts only" eq "$(grep -c '<match target="pattern">' "$HOME/.config/fontconfig/fonts.conf")" 4
+  check "fontconfig accepts fonts.conf" eq "$(fc-match sans-serif 2>&1 >/dev/null | grep -c 'Fontconfig error')" 0
   check "fontconfig still hints installed fonts" eq "$(fc-match -f '%{hintstyle}' sans-serif | cut -d, -f1)" 1
   run status; check "status says web fonts not darkened" grep -q 'web fonts not darkened' "$HOME/../out.txt"
   run install -y; check "plain install switches back" eq "$(grep -c '<match target="pattern">' "$HOME/.config/fontconfig/fonts.conf")" 0

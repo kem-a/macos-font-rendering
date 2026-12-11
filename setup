@@ -447,8 +447,8 @@ do_install() {
   </edit>
  </match>
  <!-- macOS-like rendering: grayscale AA + slight hinting. With target="pattern"
-      (--web-font=off) they apply to installed fonts only, so Firefox does not
-      hint or darken web fonts. -->
+      (the web-font=off option) they apply to installed fonts only, so Firefox
+      does not hint or darken web fonts. -->
  <match target="$fc_target">
   <edit mode="assign" name="hinting">
    <bool>true</bool>
