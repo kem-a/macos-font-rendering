@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Tests for setup.sh. Each test runs in a throwaway sandbox: a fake HOME, its
+# Tests for ./setup. Each test runs in a throwaway sandbox: a fake HOME, its
 # own runtime dir and a private D-Bus session with its own dconf, so the real
 # desktop settings are never touched. Needs network: install downloads
 # lucidglyph.
@@ -8,7 +8,7 @@
 set -u
 T="$(cd "$(dirname "$0")" && pwd)"
 ALL=(clean-install-remove legacy-installed-no-snapshot snapshots profile-edits-survive
-     checksum-fail failed-install-then-remove upgrade-from-0.15.0 interactive)
+     checksum-fail failed-install-then-remove upgrade-from-0.15.0 font-option web-font-off interactive)
 LEGACY_COMMIT=3e8030a   # setup.sh before the snapshot rework, for the legacy test
 
 for bin in dbus-run-session dconf gsettings python3 git curl; do

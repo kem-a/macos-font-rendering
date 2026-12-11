@@ -5,8 +5,13 @@
 # Target reference machine:
 #   GNOME 50 Wayland, 4K laptop panel 3072x1920, ~236 dpi, 1.5 fractional scale.
 #
-# Usage: ./setup.sh COMMAND [-y]
-#   install          Save a snapshot, then apply the tweaks.
+# Usage: ./setup COMMAND [OPTIONS]
+#   install          Save a snapshot, then apply the tweaks. Fonts stay as they
+#                    are unless --font is given.
+#     --font=FAMILY    Set the UI and document fonts to FAMILY 11 and the
+#                      titlebar font to FAMILY Bold 11, e.g. --font='SF Pro'.
+#     --web-font=off   Do not darken web fonts in Firefox (installed fonts keep
+#                      their darkening).
 #   remove           Undo install: restore the newest snapshot taken before an
 #                    install, or stock defaults if there is none.
 #   reset            Return to stock defaults, ignoring snapshots.
@@ -17,6 +22,7 @@
 #   status           Show what is applied right now.
 #
 #   -y, --yes        Do not ask for confirmation.
+#   -V, --version    Print the version.
 #
 # install, remove, reset and restore save a snapshot first, so every change
 # can be undone with 'restore'. Log out and back in after a change.
@@ -24,6 +30,7 @@
 set -Eeuo pipefail
 
 # --- Config -----------------------------------------------------------------
+VERSION="1.1.0"
 LUCIDGLYPH_VERSION="0.16.1"
 LUCIDGLYPH_SHA256="ab85a5db294051e67b672329383e005d19acb08ef6d819e17847d0916940811a"
 LUCIDGLYPH_URL="https://github.com/maximilionus/lucidglyph/archive/refs/tags/v${LUCIDGLYPH_VERSION}.tar.gz"
@@ -31,7 +38,6 @@ LUCIDGLYPH_URL="https://github.com/maximilionus/lucidglyph/archive/refs/tags/v${
 # (set here instead, in environment.d, so there is one source of the value).
 LG_BLACKLIST=("fontconfig/20-lucidglyph-embolden.conf" "environment/lucidglyph-freetype-properties.conf")
 FREETYPE_PROPERTIES_VALUE='autofitter:no-stem-darkening=0 autofitter:darkening-parameters=500,400,1000,400,2500,400,4000,0 cff:no-stem-darkening=0 cff:darkening-parameters=500,400,1000,400,2500,400,4000,0 type1:no-stem-darkening=0 t1cid:no-stem-darkening=0'
-SF_FONTS=("SF Pro Text" "SF Pro Display" "SF Mono")
 
 # Paths relative to $HOME that snapshots cover.
 ENV_REL=".config/environment.d/freetype.conf"
@@ -57,15 +63,14 @@ declare -A DCONF_PATH=(
   [monospace-font-name]=/org/gnome/desktop/interface/monospace-font-name
   [titlebar-font]=/org/gnome/desktop/wm/preferences/titlebar-font
 )
-# Values install writes. font-rgba-order is tracked but not set.
+# Values install always writes. The font keys change only with --font;
+# font-rgba-order and monospace-font-name are tracked but never set.
 declare -A DCONF_TARGET=(
   [font-antialiasing]="'grayscale'"
   [font-hinting]="'slight'"
-  [font-name]="'SF Pro Text 11'"
-  [document-font-name]="'SF Pro Text 11'"
-  [monospace-font-name]="'SF Mono 11'"
-  [titlebar-font]="'SF Pro Display Semibold 11'"
 )
+FONT=""        # --font
+WEB_FONT=on    # --web-font
 
 # --- Helpers ----------------------------------------------------------------
 info() { printf '\033[1;34m::\033[0m %s\n' "$*"; }
@@ -230,7 +235,7 @@ resolve_id() {
   elif [[ "$arg" =~ $ID_RE ]] && [ -d "$SNAPS/$arg" ]; then
     RESOLVED="$arg"
   else
-    die "No snapshot '$arg'. See ./setup.sh list"
+    die "No snapshot '$arg'. See ./setup list"
   fi
 }
 
@@ -321,7 +326,7 @@ restore_to() {
   if [ "$CHANGES" -ne 0 ]; then
     warn "These items did not reach $desc:"
     apply_state "$src"
-    die "Restore incomplete. Undo with: ./setup.sh restore $SNAP_ID"
+    die "Restore incomplete. Undo with: ./setup restore $SNAP_ID"
   fi
   ok "Now at $desc."
   warn "Log out and back in so running apps pick up the change."
@@ -348,35 +353,45 @@ install_lucidglyph() {
   info "Installing lucidglyph (per-user, without its embolden rule and FREETYPE_PROPERTIES)"
   # Answers yes to its reinstall prompt.
   if ! "$WORK/lucidglyph/lucidglyph.sh" --user "${args[@]}" install <<< $'y\ny\ny\ny'; then
-    die "lucidglyph installer failed. Undo with: ./setup.sh restore $SNAP_ID"
+    die "lucidglyph installer failed. Undo with: ./setup restore $SNAP_ID"
   fi
 }
 
+# Exact family name, case-insensitive, as fontconfig lists it.
+font_installed() {
+  grep -qixF -- "$1" <<< "$(fc-list : family | tr ',' '\n')"
+}
+
 do_install() {
-  local bin key f families missing=0
+  local bin key fc_target=font
   for bin in curl tar sha256sum; do have "$bin" || die "'$bin' is required"; done
   case "$(basename "${SHELL:-}")" in
     bash|zsh|sh) ;;
     *) die "lucidglyph's per-user mode needs bash, zsh or sh as your shell (SHELL=${SHELL:-unset})" ;;
   esac
 
+  if [ -n "$FONT" ]; then
+    case "$FONT" in *"'"*|*'"'*|*\\*) die "Font names with quotes or backslashes are not supported." ;; esac
+    font_installed "$FONT" || die "Font '$FONT' is not installed. Nothing was changed. See SF-FONTS.md for the SF fonts."
+  fi
+  if [ "$WEB_FONT" = off ]; then fc_target=pattern; fi
+
   fetch_lucidglyph
   save_snapshot before-install
 
-  info "Checking for the Apple SF fonts"
-  families="$(fc-list : family)"
-  for f in "${SF_FONTS[@]}"; do
-    if grep -qiF "$f" <<< "$families"; then ok "found: $f"
-    else warn "missing: $f (install Apple's SF fonts, e.g. into /usr/share/fonts/apple_fonts/)"; missing=1; fi
-  done
-  if [ "$missing" = 1 ]; then warn "Rendering still applies; text uses fallback fonts until SF is installed."; fi
-
   if have dconf; then
-    info "Applying GNOME font settings"
+    info "Applying GNOME font rendering settings"
     for key in "${KEYS[@]}"; do
       if [ -n "${DCONF_TARGET[$key]:-}" ]; then dconf write "${DCONF_PATH[$key]}" "${DCONF_TARGET[$key]}"; fi
     done
-    ok "GNOME settings applied"
+    if [ -n "$FONT" ]; then
+      dconf write "${DCONF_PATH[font-name]}" "'$FONT 11'"
+      dconf write "${DCONF_PATH[document-font-name]}" "'$FONT 11'"
+      dconf write "${DCONF_PATH[titlebar-font]}" "'$FONT Bold 11'"
+      ok "fonts set to $FONT"
+    else
+      ok "fonts left as they are"
+    fi
   else
     warn "dconf not found. Skipping GNOME settings."
   fi
@@ -386,7 +401,7 @@ do_install() {
   put_file "$WORK/freetype.conf" "$HOME/$ENV_REL"
 
   info "Writing ~/$FONTS_REL"
-  cat > "$WORK/fonts.conf" <<'FONTCONF'
+  cat > "$WORK/fonts.conf" <<FONTCONF
 <?xml version='1.0'?>
 <!DOCTYPE fontconfig SYSTEM 'urn:fontconfig:fonts.dtd'>
 <fontconfig>
@@ -431,23 +446,25 @@ do_install() {
    <const>bold</const>
   </edit>
  </match>
- <!-- macOS-like rendering: grayscale AA + slight hinting -->
- <match target="font">
+ <!-- macOS-like rendering: grayscale AA + slight hinting. With target="pattern"
+      (--web-font=off) they apply to installed fonts only, so Firefox does not
+      hint or darken web fonts. -->
+ <match target="$fc_target">
   <edit mode="assign" name="hinting">
    <bool>true</bool>
   </edit>
  </match>
- <match target="font">
+ <match target="$fc_target">
   <edit mode="assign" name="hintstyle">
    <const>hintslight</const>
   </edit>
  </match>
- <match target="font">
+ <match target="$fc_target">
   <edit mode="assign" name="rgba">
    <const>none</const>
   </edit>
  </match>
- <match target="font">
+ <match target="$fc_target">
   <edit mode="assign" name="antialias">
    <bool>true</bool>
   </edit>
@@ -463,7 +480,8 @@ FONTCONF
   refresh_session_env
 
   echo
-  ok "Install complete. Undo with: ./setup.sh remove"
+  if [ "$WEB_FONT" = off ]; then ok "web fonts in Firefox are not darkened"; fi
+  ok "Install complete. Undo with: ./setup remove"
   warn "Log out and back in so FREETYPE_PROPERTIES reaches running apps."
 }
 
@@ -510,7 +528,7 @@ do_restore() {
 
 do_delete() {
   local id
-  [ -n "${1:-}" ] || die "Usage: ./setup.sh delete ID|N"
+  [ -n "${1:-}" ] || die "Usage: ./setup delete ID|N"
   resolve_id "$1"; id="$RESOLVED"
   confirm "Delete snapshot $id ($(meta_get "$SNAPS/$id" reason), $(meta_get "$SNAPS/$id" state))?"
   rm -rf "${SNAPS:?}/$id"
@@ -545,7 +563,9 @@ do_status() {
   if [ ! -f "$f" ]; then printf '     ~/%s: missing\n' "$ENV_REL"
   elif grep -qF "$FREETYPE_PROPERTIES_VALUE" "$f"; then ok "  ~/$ENV_REL"
   else warn "  ~/$ENV_REL has other content"; fi
-  if [ -f "$HOME/$FONTS_REL" ]; then ok "  ~/$FONTS_REL"; else printf '     ~/%s: missing\n' "$FONTS_REL"; fi
+  if [ ! -f "$HOME/$FONTS_REL" ]; then printf '     ~/%s: missing\n' "$FONTS_REL"
+  elif grep -q '<match target="pattern">' "$HOME/$FONTS_REL"; then ok "  ~/$FONTS_REL (web fonts not darkened)"
+  else ok "  ~/$FONTS_REL"; fi
 
   info "lucidglyph"
   if [ -f "$HOME/$LG_SHARE_REL/version" ]; then ok "  version $(cat "$HOME/$LG_SHARE_REL/version") (per-user)"
@@ -578,20 +598,17 @@ do_status() {
   fi
 
   if have fc-match; then
-    info "fontconfig result for SF Pro Text"
-    val="$(fc-match -f 'hinting=%{hinting} hintstyle=%{hintstyle} antialias=%{antialias} rgba=%{rgba} embolden=%{embolden}' 'SF Pro Text' 2>/dev/null)" || val="?"
+    info "fontconfig result for sans-serif"
+    val="$(fc-match -f 'hinting=%{hinting} hintstyle=%{hintstyle} antialias=%{antialias} rgba=%{rgba} embolden=%{embolden}' sans-serif 2>/dev/null)" || val="?"
     printf '     %s\n' "$val"
-    val="$(fc-list : family 2>/dev/null)" || val=""
-    for f in "${SF_FONTS[@]}"; do
-      if ! grep -qiF "$f" <<< "$val"; then warn "  font missing: $f"; fi
-    done
   fi
 
   # Stem darkening only runs when hinting is on, so GNOME (GTK apps) and
   # fontconfig (Firefox, Qt, Chromium) should agree.
   if have gsettings && have fc-match; then
     gs_hint="$(gsettings get org.gnome.desktop.interface font-hinting 2>/dev/null | tr -d "'")" || gs_hint=""
-    fc_hint="$(fc-match -f '%{hintstyle}' 'SF Pro Text' 2>/dev/null)" || fc_hint=""
+    fc_hint="$(fc-match -f '%{hintstyle}' sans-serif 2>/dev/null)" || fc_hint=""
+    fc_hint="${fc_hint%%,*}"   # fontconfig can list the value more than once
     case "$fc_hint" in
       0) fc_hint=none ;; 1) fc_hint=slight ;; 2) fc_hint=medium ;; 3) fc_hint=full ;; *) fc_hint="" ;;
     esac
@@ -602,7 +619,7 @@ do_status() {
 
   info "Snapshots"
   n="$(snapshot_ids | grep -c . || true)"
-  printf '     %s saved (./setup.sh list)\n' "$n"
+  printf '     %s saved (./setup list)\n' "$n"
   id="$(pre_install_snapshot)"
   if [ -n "$id" ]; then printf '     remove would restore snapshot %s\n' "$id"
   else printf '     remove would return to stock defaults (no pre-install snapshot)\n'; fi
@@ -621,6 +638,10 @@ for a in "$@"; do
   case "$a" in
     -y|--yes) ASSUME_YES=1 ;;
     -h|--help) usage; exit 0 ;;
+    -V|--version) printf 'macos-font-rendering v%s\n' "$VERSION"; exit 0 ;;
+    --font=*) FONT="${a#--font=}"; [ -n "$FONT" ] || die "--font needs a font family, e.g. --font='SF Pro'" ;;
+    --web-font=on|--web-font=off) WEB_FONT="${a#--web-font=}" ;;
+    --web-font=*) die "--web-font takes on or off" ;;
     -*) usage; die "unknown option: $a" ;;
     *) args+=("$a") ;;
   esac
@@ -630,6 +651,9 @@ set -- "${args[@]}"
 WORK="$(mktemp -d)"
 cmd="${1:-}"
 if [ $# -gt 0 ]; then shift; fi
+if [ "$cmd" != install ] && { [ -n "$FONT" ] || [ "$WEB_FONT" = off ]; }; then
+  die "--font and --web-font only apply to install"
+fi
 case "$cmd" in
   install)                 do_install ;;
   remove|uninstall|revert) do_remove ;;
