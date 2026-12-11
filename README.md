@@ -1,60 +1,52 @@
 # macOS-like Font Rendering on GNOME (Wayland, HiDPI)
 
-Make Linux/GNOME text render as close to macOS as reasonably possible.
+Make text on GNOME look as close to macOS as possible.
 
-## How macOS renders (the target)
+## How macOS renders
 
-1. **Grayscale antialiasing** — Apple dropped subpixel (RGB) AA in Mojave. On HiDPI it adds nothing, and under Wayland fractional scaling subpixel order is unreliable and causes color fringing.
-2. **No/minimal hinting** — Quartz mostly ignores font hint tables and trusts the outline. At 236 dpi grid-fitting is irrelevant.
-3. **Heavier "font smoothing"** — Apple applies gamma-corrected stem darkening so text looks slightly bolder. FreeType does not do this by default; we add it.
-4. **The SF font, optional.** `install` keeps your fonts (Adwaita Sans on GNOME)
-   unless you pass `--font`. Apple's SF fonts have to be extracted from Apple's
-   packages, under a restrictive license: see [SF-FONTS.md](SF-FONTS.md).
+1. Grayscale antialiasing. Apple dropped subpixel (RGB) antialiasing in Mojave.
+   It adds nothing on a HiDPI screen, and with Wayland fractional scaling the
+   subpixel order is unreliable and causes color fringes.
+2. Little or no hinting. Quartz mostly ignores font hints and trusts the
+   outline. At 236 dpi grid fitting does not matter.
+3. Heavier font smoothing. Apple darkens stems with gamma correction, so text
+   looks a bit bolder. FreeType does not do this by default. The script adds it
+   with [lucidglyph](https://github.com/maximilionus/lucidglyph) and a
+   `FREETYPE_PROPERTIES` setting.
+4. The SF font is optional. `install` keeps your fonts (Adwaita Sans on GNOME)
+   unless you pass `--font`. Apple's SF fonts must be extracted from Apple's
+   packages and have a restrictive license. See [SF-FONTS.md](SF-FONTS.md).
 
-## What gets changed
-
-| Layer | Setting | Value | Reason |
-| --- | --- | --- | --- |
-| GNOME (GTK apps) | `font-antialiasing` | `grayscale` | macOS-style AA; no Wayland fringing |
-| GNOME | `font-hinting` | `slight` | darkening only runs with hinting on; ≈ none at 236 dpi |
-| GNOME | `font-name` / `document-font-name` | `FAMILY 11`, only with `--font` | UI font of your choice |
-| GNOME | `titlebar-font` | `FAMILY Bold 11`, only with `--font` | matches GNOME's bold titlebar default |
-| Session | `FREETYPE_PROPERTIES` in `~/.config/environment.d/freetype.conf` | stem-darkening params, including a CFF curve | Apple-like weight, session-wide; the CFF curve also darkens CFF fonts such as SF Pro Text at HiDPI |
-| fontconfig | grayscale + slight in `~/.config/fontconfig/fonts.conf` | for Qt/Chromium/Electron/Firefox; installed fonts only with `--web-font=off` | apps that ignore gsettings |
-| lucidglyph | gamma stem darkening | per-user install, checked against a pinned SHA-256 | the smoothing FreeType lacks |
-| lucidglyph | embolden fallback | **removed** | doubled up on the darkening; too bold at small sizes (e.g. web text in Epiphany) |
-| lucidglyph | `FREETYPE_PROPERTIES` in `~/.zprofile` | **left out** | one source for the value: environment.d |
-
-## Usage
+## CLI
 
 ```bash
 ./setup COMMAND [OPTIONS]
 ```
 
-- `install` saves a snapshot, then applies the settings above. Fonts stay as
-  they are unless `--font` is given.
+- `install` saves a snapshot and applies the settings. Your fonts stay as they
+  are unless you pass `--font`.
   - `--font=FAMILY` sets the UI and document fonts to `FAMILY 11` and the
-    titlebar to `FAMILY Bold 11`. The family must be installed.
-  - `--web-font=off` keeps Firefox from darkening web fonts; installed fonts keep
-    their darkening (see Notes).
-- `status` shows what is applied right now and what `remove` would do.
-- `remove` undoes `install`: it restores the snapshot taken before it, or stock
+    titlebar to `FAMILY Bold 11`. The font must be installed.
+  - `--web-font=off` stops Firefox from darkening web fonts. Installed fonts
+    are still darkened (see Notes).
+- `status` shows what is applied now and what `remove` would do.
+- `remove` undoes `install`. It restores the snapshot taken before it, or stock
   defaults if there is none.
-- `reset` returns to stock defaults, ignoring snapshots.
+- `reset` goes back to stock defaults and ignores snapshots.
 - `save [LABEL]` saves a snapshot of the current state and changes nothing.
 - `list` lists snapshots.
-- `restore [ID|N]` restores a snapshot by ID or list number, and asks which one
-  if none is given.
+- `restore [ID|N]` restores a snapshot by ID or list number. Without one it
+  asks which.
 - `delete ID|N` deletes a snapshot.
 
-`install`, `remove`, `reset` and `restore` save a snapshot first, so every change
-can be undone with `restore`. Snapshots are kept in
+`install`, `remove`, `reset` and `restore` save a snapshot first, so you can
+always go back with `restore`. Snapshots are kept in
 `~/.local/state/macos-font-rendering/snapshots/`.
 
-`remove`, `reset` and `restore` show the planned changes and ask before acting;
-`delete` asks too. `-y` or `--yes` skips the question; it is needed when not run
-from a terminal. `-h` or `--help` prints the help, as does running the script
-without a command. `-V` or `--version` prints the version.
+`remove`, `reset` and `restore` show what they will change and ask first.
+`delete` asks too. `-y` or `--yes` skips the question. You need it when the
+script does not run in a terminal. `-h` or `--help` prints the help, and so does
+running the script with no command. `-V` or `--version` prints the version.
 
 ```bash
 ./setup install                                   # keep your fonts
@@ -63,27 +55,29 @@ without a command. `-V` or `--version` prints the version.
 ./setup remove
 ```
 
-Then **log out and back in** (or reboot). The FreeType environment variable only
-loads into GUI apps at session start. The systemd user manager, which hands that
-variable to GNOME, can keep running across a logout, so the script also runs
+Then log out and back in, or reboot. GUI apps only pick up the FreeType variable
+at session start. The systemd user manager, which passes that variable to GNOME,
+can keep running after a logout. So the script also runs
 `systemctl --user daemon-reload` after each change.
 
 ## Notes
 
-- **`slight` vs `none` hinting.** Pure macOS uses none; lucidglyph's darkening is
-  tuned for `slight`, so we follow it. FreeType only darkens stems when its
-  autohinter runs, so `none` switches the darkening off completely. To force none
-  anyway, set `font-hinting 'none'` and change `hintslight` → `hintnone` in
-  `fonts.conf`. Change both: with GNOME on `none` and fontconfig on `hintslight`,
-  Epiphany renders light while Firefox, which follows fontconfig, renders darkened.
-- **Subset web fonts darken unevenly.** Google Fonts and Fontsource split a font
-  into per-script files (`latin`, `latin-ext`, ...) chosen by `unicode-range`. The
-  autohinter darkens the `latin` file but not `latin-ext`, most likely because it
-  lacks the basic letters the autohinter measures. Accented letters (ā, ē, ő) then
-  look lighter than the text around them. The site's CSS is not at fault.
-  `--web-font=off` avoids it in Firefox by not darkening web fonts at all.
-  Epiphany (WebKitGTK) darkens web fonts regardless of these settings.
-- Apple SF fonts are not redistributed here; see [SF-FONTS.md](SF-FONTS.md).
+- macOS uses no hinting at all. This setup uses `slight`, because lucidglyph's
+  darkening is tuned for it and FreeType only darkens stems when its autohinter
+  runs. With `none` there is no darkening at all. If you still want `none`, set
+  `font-hinting` to `'none'` and change `hintslight` to `hintnone` in
+  `fonts.conf`. Change both. If GNOME uses `none` and fontconfig uses
+  `hintslight`, Epiphany renders light text while Firefox, which follows
+  fontconfig, renders it darkened.
+- Split web fonts darken unevenly. Google Fonts and Fontsource split a font into
+  one file per script (`latin`, `latin-ext`, ...) and the browser picks them by
+  `unicode-range`. The autohinter darkens the `latin` file but not `latin-ext`,
+  most likely because `latin-ext` lacks the basic letters it measures. Accented
+  letters such as ā, ē and ő then look lighter than the text around them. The
+  site's CSS is not the cause. `--web-font=off` avoids it in Firefox by not
+  darkening web fonts at all. Epiphany (WebKitGTK) darkens web fonts whatever
+  these settings say.
+- Apple SF fonts are not included here. See [SF-FONTS.md](SF-FONTS.md).
 
 ## Debug
 
@@ -107,9 +101,7 @@ printenv FREETYPE_PROPERTIES   # after re-login
 ./setup remove
 ```
 
-This restores the snapshot taken before install, or stock defaults if there is
-none. `./setup reset` always goes to stock defaults. Log out and back in
-afterwards.
+Log out and back in afterwards.
 
 Manual revert to stock defaults:
 
@@ -133,19 +125,18 @@ tests/run.sh                 # all tests
 tests/run.sh snapshots       # one test
 ```
 
-Each test runs in a throwaway sandbox: a fake `HOME`, its own runtime directory
-and a private D-Bus session with its own dconf, so your real settings are never
-touched. A test refuses to start if it can see your real settings. Needs
-`dbus-run-session`, `dconf`, `gsettings`, `python3`, `git` and network access (the
-install tests download lucidglyph). The systemd user session is not available in
-the sandbox, so the `daemon-reload` step is not covered.
+Each test runs in a throwaway sandbox with a fake `HOME`, its own runtime
+directory and a private D-Bus session with its own dconf. Your real settings are
+never touched, and a test will not start if it can see them. The tests need
+`dbus-run-session`, `dconf`, `gsettings`, `python3`, `git` and network access,
+because the install tests download lucidglyph. The sandbox has no systemd user
+session, so the `daemon-reload` step is not tested.
 
 </details>
 
 ## Reference machine
 
-| Desktop | GNOME 50, Wayland |
-| --- | --- |
-| Panel | 4K laptop, 3072 × 1920 px, 330 × 220 mm, **~236 dpi** |
-| Scaling | 2048 × 1280 logical @ **1.5** fractional |
-| UI font | Adwaita Sans (GNOME default); SF Pro optional via `--font` |
+- Desktop: GNOME 50, Wayland
+- Panel: 4K laptop, 3072x1920 px, 330x220 mm, about 236 dpi
+- Scaling: 2048x1280 logical, 1.5 fractional scale
+- UI font: Adwaita Sans (GNOME default), SF Pro optional with `--font`
