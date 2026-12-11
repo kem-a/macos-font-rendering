@@ -1,6 +1,0 @@
-* Blacklist lucidglyph FREETYPE_PROPERTIES, add CFF darkening curve (6554362)
-* Merge branch 'main' of github.com:kem-a/macos-font-rendering (8b6c529)
-* Upgrade lucidglyph to 0.16.1 with retuned stem darkening (61da3da)
-* Create LICENSE (d954547)
-* Add test suite and reload systemd user environment after changes (01c1eee)
-* Rework snapshot system with list, restore, delete, and reset commands (b1da25c)
