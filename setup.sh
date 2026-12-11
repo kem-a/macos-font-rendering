@@ -3,7 +3,7 @@
 # macOS-like font rendering for GNOME (Wayland / HiDPI).
 #
 # Target reference machine:
-#   GNOME 50 Wayland, 4K laptop panel 3072x1920, ~236 dpi, 1.6 fractional scale.
+#   GNOME 50 Wayland, 4K laptop panel 3072x1920, ~236 dpi, 1.5 fractional scale.
 #
 # Usage: ./setup.sh COMMAND [-y]
 #   install          Save a snapshot, then apply the tweaks.
@@ -27,8 +27,10 @@ set -Eeuo pipefail
 LUCIDGLYPH_VERSION="0.16.1"
 LUCIDGLYPH_SHA256="ab85a5db294051e67b672329383e005d19acb08ef6d819e17847d0916940811a"
 LUCIDGLYPH_URL="https://github.com/maximilionus/lucidglyph/archive/refs/tags/v${LUCIDGLYPH_VERSION}.tar.gz"
-EMBOLDEN_MODULE="fontconfig/20-lucidglyph-embolden.conf"
-FREETYPE_PROPERTIES_VALUE='autofitter:no-stem-darkening=0 autofitter:darkening-parameters=500,400,1000,400,2500,400,4000,0 cff:no-stem-darkening=0 type1:no-stem-darkening=0 t1cid:no-stem-darkening=0'
+# lucidglyph modules left out: its embolden rule, and its FREETYPE_PROPERTIES
+# (set here instead, in environment.d, so there is one source of the value).
+LG_BLACKLIST=("fontconfig/20-lucidglyph-embolden.conf" "environment/lucidglyph-freetype-properties.conf")
+FREETYPE_PROPERTIES_VALUE='autofitter:no-stem-darkening=0 autofitter:darkening-parameters=500,400,1000,400,2500,400,4000,0 cff:no-stem-darkening=0 cff:darkening-parameters=500,400,1000,400,2500,400,4000,0 type1:no-stem-darkening=0 t1cid:no-stem-darkening=0'
 SF_FONTS=("SF Pro Text" "SF Pro Display" "SF Mono")
 
 # Paths relative to $HOME that snapshots cover.
@@ -341,9 +343,11 @@ fetch_lucidglyph() {
 }
 
 install_lucidglyph() {
-  info "Installing lucidglyph (per-user, without its embolden rule)"
+  local m args=()
+  for m in "${LG_BLACKLIST[@]}"; do args+=(--blacklist "$m"); done
+  info "Installing lucidglyph (per-user, without its embolden rule and FREETYPE_PROPERTIES)"
   # Answers yes to its reinstall prompt.
-  if ! "$WORK/lucidglyph/lucidglyph.sh" --user --blacklist "$EMBOLDEN_MODULE" install <<< $'y\ny\ny\ny'; then
+  if ! "$WORK/lucidglyph/lucidglyph.sh" --user "${args[@]}" install <<< $'y\ny\ny\ny'; then
     die "lucidglyph installer failed. Undo with: ./setup.sh restore $SNAP_ID"
   fi
 }
@@ -514,7 +518,7 @@ do_delete() {
 }
 
 do_status() {
-  local key cur eff tgt line st id f val fc_hint gs_hint n
+  local key cur eff tgt line st id f val fc_hint gs_hint n want
   st="$(detect_state)"
   case "$st" in
     installed)     ok "Installed" ;;
@@ -552,16 +556,24 @@ do_status() {
   done
 
   info "Stem darkening (FREETYPE_PROPERTIES)"
+  want=""
+  if [ -f "$HOME/$ENV_REL" ]; then want="$(sed -n 's/^FREETYPE_PROPERTIES="\(.*\)"$/\1/p' "$HOME/$ENV_REL")"; fi
   if [[ "${FREETYPE_PROPERTIES:-}" == *no-stem-darkening=0* ]]; then ok "  on in this shell"
   else printf '     off in this shell\n'; fi
+  if [ -n "${FREETYPE_PROPERTIES:-}" ] && [ -n "$want" ] && [ "$FREETYPE_PROPERTIES" != "$want" ]; then
+    warn "  this shell has a different value than ~/$ENV_REL: open a new terminal after logging in again"
+  fi
   if have systemctl; then
     val="$(systemctl --user show-environment 2>/dev/null | sed -n 's/^FREETYPE_PROPERTIES=//p')" || val=""
+    val="${val#\$\'}"; val="${val%\'}"   # systemd quotes values with spaces as $'...'
     if [[ "$val" == *no-stem-darkening=0* ]]; then ok "  on for desktop apps"
     else printf '     off for desktop apps\n'; fi
     if [[ "$val" == *no-stem-darkening=0* ]] && [ ! -f "$HOME/$ENV_REL" ]; then
       warn "  left over in the running session: run 'systemctl --user daemon-reload', then log out and in"
     elif [ -z "$val" ] && [ -f "$HOME/$ENV_REL" ]; then
       warn "  not loaded yet: run 'systemctl --user daemon-reload', then log out and in"
+    elif [ -n "$val" ] && [ -n "$want" ] && [ "$val" != "$want" ]; then
+      warn "  desktop apps get a different value than ~/$ENV_REL: run 'systemctl --user daemon-reload', then log out and in"
     fi
   fi
 

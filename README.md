@@ -8,7 +8,7 @@ Make Linux/GNOME text render as close to macOS as reasonably possible.
 | --- | --- |
 | Desktop | GNOME 50, Wayland |
 | Panel | 4K laptop, 3072 × 1920 px, 330 × 220 mm, **~236 dpi** |
-| Scaling | 1920 × 1200 logical @ **1.6** fractional |
+| Scaling | 2048 × 1280 logical @ **1.5** fractional |
 | UI font | SF Pro Text / SF Pro Display / SF Mono |
 
 ## How macOS renders (the target)
@@ -31,6 +31,7 @@ Make Linux/GNOME text render as close to macOS as reasonably possible.
 | fontconfig | grayscale + slight | for Qt/Chromium/Electron | apps that ignore gsettings |
 | lucidglyph | gamma stem darkening | per-user install | the smoothing FreeType lacks |
 | lucidglyph | embolden fallback | **removed** | doubled up on the darkening; too bold at small sizes (e.g. web text in Epiphany) |
+| lucidglyph | `FREETYPE_PROPERTIES` in `~/.zprofile` | **left out** | one source for the value: environment.d (step 3) |
 
 ## Quick start
 
@@ -119,8 +120,15 @@ gsettings set org.gnome.desktop.wm.preferences titlebar-font  'SF Pro Display Se
 reaches **GUI** apps (a shell profile would only cover terminals):
 
 ```ini
-FREETYPE_PROPERTIES="autofitter:no-stem-darkening=0 autofitter:darkening-parameters=500,400,1000,400,2500,400,4000,0 cff:no-stem-darkening=0 type1:no-stem-darkening=0 t1cid:no-stem-darkening=0"
+FREETYPE_PROPERTIES="autofitter:no-stem-darkening=0 autofitter:darkening-parameters=500,400,1000,400,2500,400,4000,0 cff:no-stem-darkening=0 cff:darkening-parameters=500,400,1000,400,2500,400,4000,0 type1:no-stem-darkening=0 t1cid:no-stem-darkening=0"
 ```
+
+The `autofitter` values are lucidglyph's and cover TrueType fonts. The SF fonts
+are CFF (`.otf`), which FreeType darkens with its own curve; its default fades to
+zero for stems wider than about 2.3 px, which is about where SF Pro's stems are at
+236 dpi. `cff:darkening-parameters` gives CFF fonts the same curve as the
+autofitter. Measured on SF Pro Text at 11 pt and 1.5x scale (22 px): +7% ink
+with the default curve, +22% with this one.
 
 ### 4. Fontconfig (Qt / Chromium / Electron)
 
@@ -143,12 +151,14 @@ SHA-256 before it changes anything:
 ```bash
 curl -fsSL https://github.com/maximilionus/lucidglyph/archive/refs/tags/v0.16.1.tar.gz | tar xz
 cd lucidglyph-0.16.1
-./lucidglyph.sh --user --blacklist 'fontconfig/20-lucidglyph-embolden.conf' install
+./lucidglyph.sh --user --blacklist 'fontconfig/20-lucidglyph-embolden.conf' \
+  --blacklist 'environment/lucidglyph-freetype-properties.conf' install
 ```
 
-It writes rules into `~/.config/fontconfig/conf.d/` and appends the same
-`FREETYPE_PROPERTIES` to `~/.zprofile`. We also keep it in `environment.d` (step 3)
-because `~/.zprofile` alone does not reliably reach Wayland GUI apps.
+It writes rules into `~/.config/fontconfig/conf.d/` and a block in `~/.zprofile`
+with `QT_NO_SYNTHESIZED_BOLD=1`. Its own `FREETYPE_PROPERTIES` is left out: GNOME
+imports `~/.zprofile` at login, so a second copy there (without the CFF curve)
+could override the value from step 3.
 
 ### 6. Remove lucidglyph's embolden fallback
 

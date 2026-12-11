@@ -36,6 +36,10 @@ clean-install-remove)
   check "no embolden rule" [ ! -e "$HOME/.config/fontconfig/conf.d/20-lucidglyph-embolden.conf" ]
   check "lucidglyph metadata" eq "$(cat "$HOME/.local/share/lucidglyph/version" 2>/dev/null)" 0.16.1
   check "blacklist recorded" grep -q embolden "$HOME/.local/share/lucidglyph/modules_blacklist"
+  check "freetype module blacklisted" grep -q 'environment/lucidglyph-freetype-properties.conf' "$HOME/.local/share/lucidglyph/modules_blacklist"
+  check "CFF curve in environment.d" grep -q 'cff:darkening-parameters=500,400,1000,400,2500,400,4000,0' "$HOME/.config/environment.d/freetype.conf"
+  check "no FREETYPE_PROPERTIES in .zprofile" eq "$(grep -c FREETYPE_PROPERTIES "$HOME/.zprofile")" 0
+  check "Qt variable still in .zprofile" grep -q 'QT_NO_SYNTHESIZED_BOLD=1' "$HOME/.zprofile"
   check "zprofile block" grep -q 'START OF LUCIDGLYPH' "$HOME/.zprofile"
   check "1 snapshot" eq "$(nsnaps)" 1
   check "snapshot is pre-install" grep -q 'state=not-installed' "$STATE"/*/meta
@@ -137,7 +141,7 @@ upgrade-from-0.15.0)
   run install -y; check "upgrade exits 0" [ $? -eq 0 ]
   check "version 0.16.1" eq "$(cat "$HOME/.local/share/lucidglyph/version")" 0.16.1
   check "one 0.16.1 block in .zprofile" eq "$(grep -c 'START OF LUCIDGLYPH' "$ZP"):$(grep -c 'START OF LUCIDGLYPH 0.16.1' "$ZP")" "1:1"
-  check "new darkening in .zprofile" grep -q '500,400,1000,400' "$ZP"
+  check "upgrade drops FREETYPE_PROPERTIES from .zprofile" eq "$(grep -c FREETYPE_PROPERTIES "$ZP")" 0
   check "new darkening in environment.d" grep -q '500,400,1000,400' "$ENVF"
   check "no old darkening left" eq "$(cat "$ZP" "$ENVF" | grep -c '500,500,1000,500')" 0
   check "no embolden rule" [ ! -e "$HOME/.config/fontconfig/conf.d/20-lucidglyph-embolden.conf" ]
