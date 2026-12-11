@@ -34,7 +34,7 @@ clean-install-remove)
   check "fonts.conf written" grep -q hintslight "$HOME/.config/fontconfig/fonts.conf"
   check "5 lucidglyph rules" eq "$(lgfiles)" 5
   check "no embolden rule" [ ! -e "$HOME/.config/fontconfig/conf.d/20-lucidglyph-embolden.conf" ]
-  check "lucidglyph metadata" eq "$(cat "$HOME/.local/share/lucidglyph/version" 2>/dev/null)" 0.15.0
+  check "lucidglyph metadata" eq "$(cat "$HOME/.local/share/lucidglyph/version" 2>/dev/null)" 0.16.1
   check "blacklist recorded" grep -q embolden "$HOME/.local/share/lucidglyph/modules_blacklist"
   check "zprofile block" grep -q 'START OF LUCIDGLYPH' "$HOME/.zprofile"
   check "1 snapshot" eq "$(nsnaps)" 1
@@ -127,6 +127,25 @@ failed-install-then-remove)
   check "pre-install snapshots: not-installed + partial" eq "$(grep -h '^state=' "$STATE"/*/meta | sort | tr '\n' ' ')" "state=not-installed state=partial "
   run remove -y; check "remove ok" [ $? -eq 0 ]
   check "remove picked the clean snapshot: back to start" eq "$(fp)" "$START"
+  ;;
+
+upgrade-from-0.15.0)
+  START="$(fp)"
+  ZP="$HOME/.zprofile"; ENVF="$HOME/.config/environment.d/freetype.conf"
+  echo "  (old script installs lucidglyph 0.15.0)"; bash "$OLD" install < /dev/null > /dev/null 2>&1; check "old install ok" [ $? -eq 0 ]
+  check "0.15.0 installed" eq "$(cat "$HOME/.local/share/lucidglyph/version")" 0.15.0
+  run install -y; check "upgrade exits 0" [ $? -eq 0 ]
+  check "version 0.16.1" eq "$(cat "$HOME/.local/share/lucidglyph/version")" 0.16.1
+  check "one 0.16.1 block in .zprofile" eq "$(grep -c 'START OF LUCIDGLYPH' "$ZP"):$(grep -c 'START OF LUCIDGLYPH 0.16.1' "$ZP")" "1:1"
+  check "new darkening in .zprofile" grep -q '500,400,1000,400' "$ZP"
+  check "new darkening in environment.d" grep -q '500,400,1000,400' "$ENVF"
+  check "no old darkening left" eq "$(cat "$ZP" "$ENVF" | grep -c '500,500,1000,500')" 0
+  check "no embolden rule" [ ! -e "$HOME/.config/fontconfig/conf.d/20-lucidglyph-embolden.conf" ]
+  run restore 1 -y; check "restore pre-upgrade snapshot" [ $? -eq 0 ]
+  check "back to 0.15.0" eq "$(cat "$HOME/.local/share/lucidglyph/version")" 0.15.0
+  check "one 0.15.0 block" eq "$(grep -c 'START OF LUCIDGLYPH' "$ZP"):$(grep -c 'START OF LUCIDGLYPH 0.15.0' "$ZP")" "1:1"
+  run remove -y; check "remove exits 0" [ $? -eq 0 ]
+  check "no clean snapshot, so stock defaults: back to start" eq "$(fp)" "$START"
   ;;
 
 interactive)

@@ -24,11 +24,11 @@
 set -Eeuo pipefail
 
 # --- Config -----------------------------------------------------------------
-LUCIDGLYPH_VERSION="0.15.0"
-LUCIDGLYPH_SHA256="d2eb88fb0bfd3a1e10c9622ea8683ea63661b525907f27032aa914341719885e"
+LUCIDGLYPH_VERSION="0.16.1"
+LUCIDGLYPH_SHA256="ab85a5db294051e67b672329383e005d19acb08ef6d819e17847d0916940811a"
 LUCIDGLYPH_URL="https://github.com/maximilionus/lucidglyph/archive/refs/tags/v${LUCIDGLYPH_VERSION}.tar.gz"
 EMBOLDEN_MODULE="fontconfig/20-lucidglyph-embolden.conf"
-FREETYPE_PROPERTIES_VALUE='autofitter:no-stem-darkening=0 autofitter:darkening-parameters=500,500,1000,500,2500,500,4000,0 cff:no-stem-darkening=0 type1:no-stem-darkening=0 t1cid:no-stem-darkening=0'
+FREETYPE_PROPERTIES_VALUE='autofitter:no-stem-darkening=0 autofitter:darkening-parameters=500,400,1000,400,2500,400,4000,0 cff:no-stem-darkening=0 type1:no-stem-darkening=0 t1cid:no-stem-darkening=0'
 SF_FONTS=("SF Pro Text" "SF Pro Display" "SF Mono")
 
 # Paths relative to $HOME that snapshots cover.
@@ -352,8 +352,8 @@ do_install() {
   local bin key f families missing=0
   for bin in curl tar sha256sum; do have "$bin" || die "'$bin' is required"; done
   case "$(basename "${SHELL:-}")" in
-    bash|zsh|ksh) ;;
-    *) die "lucidglyph's per-user mode needs bash, zsh or ksh as your shell (SHELL=${SHELL:-unset})" ;;
+    bash|zsh|sh) ;;
+    *) die "lucidglyph's per-user mode needs bash, zsh or sh as your shell (SHELL=${SHELL:-unset})" ;;
   esac
 
   fetch_lucidglyph

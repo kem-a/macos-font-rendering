@@ -5,7 +5,7 @@ Make Linux/GNOME text render as close to macOS as reasonably possible.
 **Reference machine**
 
 | | |
-|---|---|
+| --- | --- |
 | Desktop | GNOME 50, Wayland |
 | Panel | 4K laptop, 3072 × 1920 px, 330 × 220 mm, **~236 dpi** |
 | Scaling | 1920 × 1200 logical @ **1.6** fractional |
@@ -21,7 +21,7 @@ Make Linux/GNOME text render as close to macOS as reasonably possible.
 ## What gets changed
 
 | Layer | Setting | Value | Reason |
-|---|---|---|---|
+| --- | --- | --- | --- |
 | GNOME (GTK apps) | `font-antialiasing` | `grayscale` | macOS-style AA; no Wayland fringing |
 | GNOME | `font-hinting` | `slight` | Matches lucidglyph's tuned darkening; ≈ none at 236 dpi |
 | GNOME | `font-name` / `document-font-name` | `SF Pro Text 11` | macOS UI font |
@@ -119,7 +119,7 @@ gsettings set org.gnome.desktop.wm.preferences titlebar-font  'SF Pro Display Se
 reaches **GUI** apps (a shell profile would only cover terminals):
 
 ```ini
-FREETYPE_PROPERTIES="autofitter:no-stem-darkening=0 autofitter:darkening-parameters=500,500,1000,500,2500,500,4000,0 cff:no-stem-darkening=0 type1:no-stem-darkening=0 t1cid:no-stem-darkening=0"
+FREETYPE_PROPERTIES="autofitter:no-stem-darkening=0 autofitter:darkening-parameters=500,400,1000,400,2500,400,4000,0 cff:no-stem-darkening=0 type1:no-stem-darkening=0 t1cid:no-stem-darkening=0"
 ```
 
 ### 4. Fontconfig (Qt / Chromium / Electron)
@@ -141,8 +141,8 @@ Installed per-user (no sudo). The script checks the download against a pinned
 SHA-256 before it changes anything:
 
 ```bash
-curl -fsSL https://github.com/maximilionus/lucidglyph/archive/refs/tags/v0.15.0.tar.gz | tar xz
-cd lucidglyph-0.15.0
+curl -fsSL https://github.com/maximilionus/lucidglyph/archive/refs/tags/v0.16.1.tar.gz | tar xz
+cd lucidglyph-0.16.1
 ./lucidglyph.sh --user --blacklist 'fontconfig/20-lucidglyph-embolden.conf' install
 ```
 

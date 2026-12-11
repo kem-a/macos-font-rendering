@@ -8,7 +8,7 @@
 set -u
 T="$(cd "$(dirname "$0")" && pwd)"
 ALL=(clean-install-remove legacy-installed-no-snapshot snapshots profile-edits-survive
-     checksum-fail failed-install-then-remove interactive)
+     checksum-fail failed-install-then-remove upgrade-from-0.15.0 interactive)
 LEGACY_COMMIT=3e8030a   # setup.sh before the snapshot rework, for the legacy test
 
 for bin in dbus-run-session dconf gsettings python3 git curl; do
@@ -24,8 +24,9 @@ for name in "${TESTS[@]}"; do
   mkdir -p "$SB/home" "$SB/run" "$SB/tmp"; chmod 700 "$SB/run"
   echo "== $name"
   # SHELL only tells lucidglyph which profile file to use (zsh: ~/.zprofile).
+  # GIO_USE_VFS=local keeps gvfs (and its FUSE mount) out of the sandbox.
   if env -i PATH=/usr/bin:/bin HOME="$SB/home" XDG_RUNTIME_DIR="$SB/run" TMPDIR="$SB/tmp" \
-       SHELL=/bin/zsh LANG=C.UTF-8 TERM=dumb MFR_SANDBOX="$SB" MFR_OLD="$ROOT/old-setup.sh" \
+       SHELL=/bin/zsh LANG=C.UTF-8 TERM=dumb GIO_USE_VFS=local MFR_SANDBOX="$SB" MFR_OLD="$ROOT/old-setup.sh" \
        dbus-run-session -- bash "$T/t.sh" "$name" 2> >(grep -vE 'dbus-daemon|connection to the bus' >&2)
   then rm -rf "$SB"
   else rc=1; echo "   sandbox kept for inspection: $SB"
