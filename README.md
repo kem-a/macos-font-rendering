@@ -4,12 +4,12 @@ Make text on GNOME look as close to macOS as possible.
 
 ## How macOS renders
 
-1. Grayscale antialiasing. Apple dropped subpixel (RGB) antialiasing in Mojave.
+1. **Grayscale antialiasing**. Apple dropped subpixel (RGB) antialiasing in Mojave.
    It adds nothing on a HiDPI screen, and with Wayland fractional scaling the
    subpixel order is unreliable and causes color fringes.
-2. Little or no hinting. Quartz mostly ignores font hints and trusts the
+2. Little or **no hinting**. Quartz mostly ignores font hints and trusts the
    outline. At 236 dpi grid fitting does not matter.
-3. Heavier font smoothing. Apple darkens stems with gamma correction, so text
+3. Heavier **font smoothing**. Apple darkens stems with gamma correction, so text
    looks a bit bolder. FreeType does not do this by default. The script adds it
    with [lucidglyph](https://github.com/maximilionus/lucidglyph) and a
    `FREETYPE_PROPERTIES` setting.
